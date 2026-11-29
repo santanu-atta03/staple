@@ -47,6 +47,10 @@ import {
   forwardMessage,
   unsendMessage,
   fetchConversation,
+  markConversationRead,
+  editMessage,
+  acceptMessageRequest,
+  uploadMessageMedia,
 } from "./messages.api";
 import DeleteChatModal from "./DeleteChatModal";
 import NewMessageModal from "./NewMessageModal";
@@ -94,6 +98,13 @@ export default function MessagePage() {
   const [isShareNoteOpen, setIsShareNoteOpen] = useState(false);
   const [selectedNoteForView, setSelectedNoteForView] = useState(null);
   const [chatToDelete, setChatToDelete] = useState(null);
+  const [typingByChat, setTypingByChat] = useState({});
+  const [pendingAttachment, setPendingAttachment] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const fileInputRef = useRef(null);
+  const uploadAbortRef = useRef(null);
+  const typingTimeoutRef = useRef(null);
 
   // Toast feedback
   const [toastMessage, setToastMessage] = useState(null);
@@ -108,6 +119,16 @@ export default function MessagePage() {
     window.scrollTo(0, 0);
   }, []);
 
+  const mergeConversationsPreservingMessages = (prevList, incomingList) => {
+    const prevById = new Map((prevList || []).map((c) => [c.id, c]));
+    return (incomingList || []).map((c) => {
+      const existing = prevById.get(c.id);
+      return existing && Array.isArray(existing.messages) && !Array.isArray(c.messages)
+        ? { ...c, messages: existing.messages }
+        : c;
+    });
+  };
+
   // 1. Initial Load: Fetch conversations and notes from backend DB
   const loadInitialData = async () => {
     setIsLoading(true);
@@ -116,7 +137,7 @@ export default function MessagePage() {
         fetchConversations(searchQuery, activeTab),
         fetchNotes(),
       ]);
-      setConversations(convsData || []);
+      setConversations((prev) => mergeConversationsPreservingMessages(prev, convsData));
       setNotes(notesData || []);
     } catch (err) {
       console.error("Failed to load messages data:", err);
@@ -131,30 +152,40 @@ export default function MessagePage() {
     loadInitialData();
   }, [activeTab]);
 
+  // Hydrate messages & mark read whenever activeContactId changes
+  useEffect(() => {
+    if (!activeContactId) return;
+    let cancelled = false;
+    fetchConversation(activeContactId)
+      .then((conv) => {
+        if (cancelled || !conv) return;
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === conv.id);
+          return exists
+            ? prev.map((c) => (c.id === conv.id ? { ...c, ...conv, unreadCount: 0 } : c))
+            : [{ ...conv, unreadCount: 0 }, ...prev];
+        });
+        markConversationRead(activeContactId).catch(() => {});
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeContactId]);
+
   // Auto-open conversation if navigated from a user's profile
   useEffect(() => {
     const targetConvId = location.state?.conversationId;
     if (!targetConvId) return;
     setActiveContactId(targetConvId);
     setMobileActiveChat(true);
-    if (!conversations.some((c) => c.id === targetConvId)) {
-      fetchConversation(targetConvId)
-        .then((conv) => {
-          if (conv) {
-            setConversations((prev) =>
-              prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]
-            );
-          }
-        })
-        .catch(() => {});
-    }
-  }, [location.state?.conversationId, conversations.length]);
+  }, [location.state?.conversationId]);
 
   // Debounced search
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchConversations(searchQuery, activeTab)
-        .then((data) => setConversations(data || []))
+        .then((data) => setConversations((prev) => mergeConversationsPreservingMessages(prev, data)))
         .catch(() => {});
     }, 280);
     return () => clearTimeout(timer);
@@ -169,31 +200,74 @@ export default function MessagePage() {
     }
 
     const handleMessageReceived = ({ chatId, message }) => {
-      // Update conversations list preview
+      if (!message) return;
       setConversations((prev) =>
         prev.map((c) => {
           if (c.id !== chatId) return c;
           const existingMessages = c.messages || [];
-          // Deduplicate by message ID or replace matching temporary message
-          const alreadyExists = existingMessages.some(
-            (m) => m.id === message.id || (m.id?.startsWith("temp_") && m.text === message.text)
-          );
+          const matchesExisting = (m) =>
+            m.id === message.id ||
+            (message.clientTempId && m.clientTempId === message.clientTempId) ||
+            (m.id?.startsWith("temp_") && message.clientTempId && m.id === message.clientTempId);
+
+          const alreadyExists = existingMessages.some(matchesExisting);
           const updatedMessages = alreadyExists
-            ? existingMessages.map((m) =>
-                m.id === message.id || (m.id?.startsWith("temp_") && m.text === message.text)
-                  ? message
-                  : m
-              )
+            ? existingMessages.map((m) => (matchesExisting(m) ? message : m))
             : [...existingMessages, message];
 
           return {
             ...c,
             lastMessage: message.text || "Sent an attachment",
-            time: "Just now",
-            messages: c.id === activeContactId ? updatedMessages : c.messages,
+            time: message.time || "Just now",
+            messages: updatedMessages,
           };
         })
       );
+      if (chatId === activeContactId && String(message.senderId) !== currentUserId) {
+        markConversationRead(chatId).catch(() => {});
+      }
+    };
+
+    const handleMessageRead = ({ chatId, readerId }) => {
+      if (String(readerId) === currentUserId) return;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: (c.messages || []).map((m) =>
+                  m.sender === "me" ? { ...m, read: true, status: "read" } : m
+                ),
+              }
+            : c
+        )
+      );
+    };
+
+    const handleMessageEdited = ({ chatId, message }) => {
+      if (!message) return;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: (c.messages || []).map((m) =>
+                  m.id === message.id ? { ...m, ...message } : m
+                ),
+              }
+            : c
+        )
+      );
+    };
+
+    const handleTypingStart = ({ chatId, userId }) => {
+      if (String(userId) === currentUserId) return;
+      setTypingByChat((prev) => ({ ...prev, [chatId]: true }));
+    };
+
+    const handleTypingStop = ({ chatId, userId }) => {
+      if (String(userId) === currentUserId) return;
+      setTypingByChat((prev) => ({ ...prev, [chatId]: false }));
     };
 
     const handleMessageLiked = ({ chatId, messageId, isLiked }) => {
@@ -253,9 +327,13 @@ export default function MessagePage() {
     };
 
     socket.on("message:received", handleMessageReceived);
+    socket.on("message:read", handleMessageRead);
+    socket.on("message:edited", handleMessageEdited);
     socket.on("message:liked", handleMessageLiked);
     socket.on("message:reacted", handleMessageReacted);
     socket.on("message:unsent", handleMessageUnsent);
+    socket.on("typing:start", handleTypingStart);
+    socket.on("typing:stop", handleTypingStop);
     socket.on("notes:updated", handleNotesUpdated);
 
     return () => {
@@ -263,9 +341,13 @@ export default function MessagePage() {
         socket.emit("chat:leave", activeContactId);
       }
       socket.off("message:received", handleMessageReceived);
+      socket.off("message:read", handleMessageRead);
+      socket.off("message:edited", handleMessageEdited);
       socket.off("message:liked", handleMessageLiked);
       socket.off("message:reacted", handleMessageReacted);
       socket.off("message:unsent", handleMessageUnsent);
+      socket.off("typing:start", handleTypingStart);
+      socket.off("typing:stop", handleTypingStop);
       socket.off("notes:updated", handleNotesUpdated);
     };
   }, [socket, activeContactId]);
@@ -315,50 +397,92 @@ export default function MessagePage() {
     }
   }, [activeContactId]);
 
-  // Handler: Send Message (Real-Time + Backend DB, with Reply support)
-  const handleSendMessage = async (e) => {
+  const handleSelectAttachment = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = "";
+    const mediaType = file.type.startsWith("video/") ? "video" : "image";
+    setIsUploadingMedia(true);
+    setUploadProgress(0);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    try {
+      const uploaded = await uploadMessageMedia([file], setUploadProgress, controller.signal);
+      if (uploaded?.[0]?.url) {
+        setPendingAttachment({ url: uploaded[0].url, type: uploaded[0].type || mediaType, name: file.name });
+      }
+    } catch (err) {
+      if (err?.name !== "CanceledError" && err?.name !== "AbortError") {
+        showToast("Media upload failed. Please retry.");
+      }
+    } finally {
+      setIsUploadingMedia(false);
+      uploadAbortRef.current = null;
+    }
+  };
+
+  // Handler: Send Message (Real-Time + MongoDB, with Reply, Attachment & Retry support)
+  const handleSendMessage = async (e, retryMsg = null) => {
     e?.preventDefault();
-    if (!inputText.trim() || !activeContactId || isSending) return;
+    const messageText = retryMsg ? retryMsg.text : inputText.trim();
+    const attachment = retryMsg ? (retryMsg.mediaUrl ? { url: retryMsg.mediaUrl, type: retryMsg.type } : null) : pendingAttachment;
+    if ((!messageText && !attachment) || !activeContactId || isSending) return;
 
-    const messageText = inputText.trim();
-    const currentReply = replyingToMessage;
-    setInputText("");
-    setReplyingToMessage(null);
+    const currentReply = retryMsg ? retryMsg.replyTo : replyingToMessage;
+    const tempId = retryMsg ? retryMsg.clientTempId || retryMsg.id : `temp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    if (!retryMsg) {
+      setInputText("");
+      setReplyingToMessage(null);
+      setPendingAttachment(null);
+    }
     setIsSending(true);
+    if (socket && activeContactId) {
+      socket.emit("typing:stop", { chatId: activeContactId });
+    }
 
-    // Optimistic message
     const tempMsg = {
-      id: `temp_${Date.now()}`,
+      id: tempId,
+      clientTempId: tempId,
       sender: "me",
       senderId: currentUserId,
       time: new Date().toLocaleTimeString([], {
         hour: "2-digit",
         minute: "2-digit",
       }),
-      type: "text",
+      type: attachment ? attachment.type : "text",
       text: messageText,
+      mediaUrl: attachment ? attachment.url : null,
       replyTo: currentReply ? { id: currentReply.id, text: currentReply.text, sender: currentReply.sender, senderName: currentReply.senderName } : undefined,
       reactions: [],
-      read: true,
+      status: "sending",
+      read: false,
       isLiked: false,
     };
 
     setConversations((prev) =>
       prev.map((c) => {
-        if (c.id === activeContactId) {
-          return {
-            ...c,
-            lastMessage: messageText,
-            time: "Just now",
-            messages: [...(c.messages || []), tempMsg],
-          };
-        }
-        return c;
+        if (c.id !== activeContactId) return c;
+        const baseMsgs = retryMsg
+          ? (c.messages || []).map((m) => (m.id === retryMsg.id ? tempMsg : m))
+          : [...(c.messages || []), tempMsg];
+        return {
+          ...c,
+          lastMessage: messageText || "Sent an attachment",
+          time: "Just now",
+          messages: baseMsgs,
+        };
       })
     );
 
     try {
-      const res = await sendMessage(activeContactId, { text: messageText, replyTo: currentReply });
+      const res = await sendMessage(activeContactId, {
+        text: messageText,
+        type: attachment ? attachment.type : "text",
+        mediaUrl: attachment ? attachment.url : null,
+        replyTo: currentReply,
+        clientTempId: tempId,
+      });
       if (res && res.message) {
         setConversations((prev) =>
           prev.map((c) => {
@@ -366,12 +490,12 @@ export default function MessagePage() {
             const currentMsgs = c.messages || [];
             const hasSavedAlready = currentMsgs.some((m) => m.id === res.message.id);
             const nextMsgs = hasSavedAlready
-              ? currentMsgs.filter((m) => m.id !== tempMsg.id)
-              : currentMsgs.map((m) => (m.id === tempMsg.id ? res.message : m));
+              ? currentMsgs.filter((m) => m.id !== tempId)
+              : currentMsgs.map((m) => (m.id === tempId || m.clientTempId === tempId ? res.message : m));
             return {
               ...c,
-              lastMessage: res.message.text || messageText,
-              time: "Just now",
+              lastMessage: res.message.text || messageText || "Sent an attachment",
+              time: res.message.time || "Just now",
               messages: nextMsgs,
             };
           })
@@ -379,7 +503,19 @@ export default function MessagePage() {
       }
     } catch (err) {
       console.error("Failed to send message:", err);
-      showToast("Failed to send message");
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === activeContactId
+            ? {
+                ...c,
+                messages: (c.messages || []).map((m) =>
+                  m.id === tempId ? { ...m, status: "failed" } : m
+                ),
+              }
+            : c
+        )
+      );
+      showToast("Failed to send message — tap Retry");
     } finally {
       setIsSending(false);
     }
@@ -1298,16 +1434,60 @@ export default function MessagePage() {
             )}
 
 
+            {/* Attachment Preview & Upload Progress */}
+            {(isUploadingMedia || pendingAttachment) && (
+              <div className="mx-3 sm:mx-4 mb-2 flex items-center justify-between rounded-2xl border border-[#ece8de] bg-[#fbf9f4] px-3.5 py-2">
+                {isUploadingMedia ? (
+                  <div className="flex flex-1 items-center gap-2 text-xs text-[#71717a]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1863dc]" />
+                    <span>Uploading attachment... {uploadProgress}%</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {pendingAttachment.type === "video" ? (
+                      <Film className="h-5 w-5 text-[#1863dc]" />
+                    ) : (
+                      <img src={pendingAttachment.url} alt="Attachment" className="h-10 w-10 rounded-lg object-cover" />
+                    )}
+                    <span className="truncate text-xs font-medium text-[#1b1c19]">{pendingAttachment.name || "Attachment ready"}</span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    uploadAbortRef.current?.abort();
+                    setPendingAttachment(null);
+                  }}
+                  className="rounded-full p-1 text-[#78767b] hover:bg-[#e4e2dd] hover:text-black"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {typingByChat[activeContactId] && (
+              <div className="px-4 pb-1 text-[11.5px] italic text-[#78767b]">
+                {currentChat.name} is typing...
+              </div>
+            )}
+
             {/* Chat Composer Input Bar */}
             <form
               onSubmit={handleSendMessage}
               className="p-3 sm:p-4 border-t border-[#ece8de]/70 bg-white flex items-center gap-2 shrink-0"
             >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,video/*"
+                onChange={handleSelectAttachment}
+                className="hidden"
+              />
               <div className="flex items-center gap-1 text-[#78767b]">
                 <button
                   type="button"
-                  title="Attach Photo"
-                  onClick={() => showToast("Photo attachments synced via Cloudinary")}
+                  title="Attach Photo or Video"
+                  onClick={() => fileInputRef.current?.click()}
                   className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#f0eee9] hover:text-[#1b1c19] transition"
                 >
                   <ImageIcon className="h-4.5 w-4.5" />
@@ -1322,21 +1502,36 @@ export default function MessagePage() {
                 </button>
               </div>
 
-              {/* Text Input */}
-              <input
-                type="text"
+              {/* Multiline Text Input (Enter to send, Shift+Enter for newline) */}
+              <textarea
+                rows={1}
                 value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
+                onChange={(e) => {
+                  setInputText(e.target.value);
+                  if (socket && activeContactId) {
+                    socket.emit("typing:start", { chatId: activeContactId });
+                    clearTimeout(typingTimeoutRef.current);
+                    typingTimeoutRef.current = setTimeout(() => {
+                      socket.emit("typing:stop", { chatId: activeContactId });
+                    }, 1500);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendMessage(e);
+                  }
+                }}
                 placeholder={`Message ${currentChat.name}...`}
-                className="flex-1 rounded-full bg-[#fbf9f4] px-4 py-2.5 text-xs sm:text-[13.5px] text-[#1b1c19] placeholder-[#93939f] border border-[#ece8de]/80 focus:outline-none focus:ring-1 focus:ring-black transition"
+                className="flex-1 resize-none rounded-2xl bg-[#fbf9f4] px-4 py-2.5 text-xs sm:text-[13.5px] text-[#1b1c19] placeholder-[#93939f] border border-[#ece8de]/80 focus:outline-none focus:ring-1 focus:ring-black transition max-h-28"
               />
 
               {/* Send or Voice Note Button */}
-              {inputText.trim() ? (
+              {inputText.trim() || pendingAttachment ? (
                 <button
                   type="submit"
-                  disabled={isSending}
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-black text-white hover:bg-neutral-800 transition active:scale-95 shadow-xs shrink-0"
+                  disabled={isSending || isUploadingMedia}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-black text-white hover:bg-neutral-800 transition active:scale-95 shadow-xs shrink-0 disabled:opacity-50"
                 >
                   <Send className="h-4 w-4" />
                 </button>
@@ -1408,14 +1603,14 @@ export default function MessagePage() {
                 </div>
                 <div className="h-4 w-px bg-[#ece8de]" />
                 <div>
-                  <span>{currentChat.followersCount || currentChat.followers || 0}</span>
+                  <span>{currentChat.participants[1].followersCount || currentChat.followers || 0}</span>
                   <span className="text-[10px] text-[#93939f] font-normal block">
                     followers
                   </span>
                 </div>
                 <div className="h-4 w-px bg-[#ece8de]" />
                 <div>
-                  <span>{currentChat.followingCount || currentChat.following || 0}</span>
+                  <span>{currentChat.participants[1].followingCount || currentChat.following || 0}</span>
                   <span className="text-[10px] text-[#93939f] font-normal block">
                     following
                   </span>

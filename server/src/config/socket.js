@@ -4,11 +4,18 @@ const mongoose = require("mongoose");
 const Session = require("../modules/auth/session.model");
 const User = require("../modules/users/user.model");
 const Post = require("../modules/posts/post.model");
+const Conversation = require("../modules/messages/conversation.model");
 const { canViewPost } = require("../modules/posts/post.service");
 const store = require("./store");
 const { getAccessSecret } = require("../utils/token.utils");
 
 let io = null;
+const onlineUsers = new Map();
+
+const isUserOnline = (userId) => {
+  const sockets = onlineUsers.get(String(userId));
+  return Boolean(sockets && sockets.size > 0);
+};
 
 const initSocket = (httpServer) => {
   io = new Server(httpServer, {
@@ -59,7 +66,16 @@ const initSocket = (httpServer) => {
   });
 
   io.on("connection", (socket) => {
-    socket.join(`user:${socket.userId}`);
+    const uid = String(socket.userId);
+    socket.join(`user:${uid}`);
+
+    if (!onlineUsers.has(uid)) onlineUsers.set(uid, new Set());
+    const wasOffline = onlineUsers.get(uid).size === 0;
+    onlineUsers.get(uid).add(socket.id);
+    if (wasOffline) {
+      io.emit("user:online", { userId: uid });
+    }
+
     socket.on("post:join", async (postId) => {
       try {
         const post = await Post.findById(postId)
@@ -71,10 +87,40 @@ const initSocket = (httpServer) => {
       }
     });
     socket.on("post:leave", (postId) => socket.leave(`post:${postId}`));
-    socket.on("chat:join", (chatId) => {
-      if (store.getConversationById(chatId, socket.userId)) socket.join(`chat:${chatId}`);
+
+    socket.on("chat:join", async (chatId) => {
+      try {
+        if (mongoose.connection.readyState === 1 && mongoose.isValidObjectId(chatId)) {
+          const member = await Conversation.exists({ _id: chatId, participants: socket.userId });
+          if (member) socket.join(`chat:${chatId}`);
+          return;
+        }
+        if (store.getConversationById(chatId, socket.userId)) socket.join(`chat:${chatId}`);
+      } catch {}
     });
     socket.on("chat:leave", (chatId) => socket.leave(`chat:${chatId}`));
+
+    socket.on("typing:start", ({ chatId }) => {
+      if (chatId && socket.rooms.has(`chat:${chatId}`)) {
+        socket.to(`chat:${chatId}`).emit("typing:start", { chatId, userId: uid });
+      }
+    });
+    socket.on("typing:stop", ({ chatId }) => {
+      if (chatId && socket.rooms.has(`chat:${chatId}`)) {
+        socket.to(`chat:${chatId}`).emit("typing:stop", { chatId, userId: uid });
+      }
+    });
+
+    socket.on("disconnect", () => {
+      const sockets = onlineUsers.get(uid);
+      if (sockets) {
+        sockets.delete(socket.id);
+        if (sockets.size === 0) {
+          onlineUsers.delete(uid);
+          io.emit("user:offline", { userId: uid });
+        }
+      }
+    });
   });
 
   return io;
@@ -82,4 +128,4 @@ const initSocket = (httpServer) => {
 
 const getIO = () => io;
 
-module.exports = { initSocket, getIO };
+module.exports = { initSocket, getIO, isUserOnline };

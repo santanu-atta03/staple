@@ -1,277 +1,438 @@
-import React, { useState, useEffect, useRef } from "react";
-import { X, ChevronLeft, ChevronRight, Trash2, Heart, Send, Pause, Play, Volume2, VolumeX } from "lucide-react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import { Link } from "react-router-dom";
+import {
+  X, ChevronLeft, ChevronRight, Trash2, Heart, Send,
+  Pause, Play, Volume2, VolumeX, Eye, MoreHorizontal,
+  Sparkles, Users, MessageCircle,
+} from "lucide-react";
+import { markStoryViewed, deleteStory, reactToStory, unreactToStory, replyToStory, fetchStoryViewers } from "../stories/story.api";
 
-export default function StoryViewerModal({ stories, initialIndex = 0, onClose, onDeleteStory, onReply, currentUser }) {
-  const [currentIndex, setCurrentIndex] = useState(initialIndex);
-  const [isPaused, setIsPaused] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [replyText, setReplyText] = useState("");
-  const [isLiked, setIsLiked] = useState(false);
-  const videoRef = useRef(null);
-  const progressRef = useRef(0);
+const SLIDE_DURATION = 5000; // ms per image slide
+const EMOJI_QUICK = ["❤️", "😂", "🔥", "😮", "👏", "💯"];
 
-  const activeStory = stories[currentIndex] || stories[0];
-  const isOwner = activeStory?.isYours || activeStory?.name === currentUser?.username || activeStory?.name === "Your story";
+// ─── Progress bar ─────────────────────────────────────────────────────────────
+function StoryProgressBars({ total, current, progress }) {
+  return (
+    <div className="flex gap-1 w-full px-2 pt-2">
+      {Array.from({ length: total }).map((_, i) => (
+        <div key={i} className="flex-1 h-0.5 rounded-full bg-white/30 overflow-hidden">
+          <div
+            className="h-full bg-white transition-none"
+            style={{
+              width: i < current ? "100%" : i === current ? `${progress}%` : "0%",
+              transition: i === current ? "width 0.1s linear" : "none",
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
 
-  const STORY_DURATION = 5000; // 5 seconds per story
-
-  const handleNext = () => {
-    if (currentIndex < stories.length - 1) {
-      setCurrentIndex((prev) => prev + 1);
-    } else {
-      onClose();
-    }
-  };
-
-  const handlePrev = () => {
-    if (currentIndex > 0) {
-      setCurrentIndex((prev) => prev - 1);
-    }
-  };
-
-  useEffect(() => {
-    progressRef.current = 0;
-    setProgress(0);
-    setIsLiked(false);
-    setIsPaused(false);
-  }, [currentIndex]);
-
-  // Sync video playback with pause/resume state
-  useEffect(() => {
-    const vid = videoRef.current;
-    if (!vid) return;
-    if (isPaused) {
-      vid.pause();
-    } else {
-      vid.play().catch(() => {});
-    }
-  }, [isPaused, currentIndex]);
-
-  // Cleanup media on unmount
-  useEffect(() => {
-    return () => {
-      if (videoRef.current) {
-        videoRef.current.pause();
-        videoRef.current.src = "";
-      }
-    };
-  }, []);
+// ─── Viewer list panel ────────────────────────────────────────────────────────
+function ViewerListPanel({ storyId, onClose }) {
+  const [viewers, setViewers] = useState([]);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!activeStory || isPaused) return;
-
-    const interval = 50; // update progress every 50ms
-    const step = (interval / STORY_DURATION) * 100;
-
-    const timer = setInterval(() => {
-      progressRef.current = Math.min(100, progressRef.current + step);
-      setProgress(progressRef.current);
-    }, interval);
-
-    return () => clearInterval(timer);
-  }, [currentIndex, isPaused, activeStory]);
-
-  useEffect(() => {
-    if (progress >= 100) {
-      handleNext();
-    }
-  }, [progress]);
-
-  const handleSendReply = (e) => {
-    e.preventDefault();
-    if (!replyText.trim()) return;
-    if (onReply) onReply(activeStory.id, replyText);
-    setReplyText("");
-  };
-
-  if (!activeStory) return null;
+    setLoading(true);
+    fetchStoryViewers(storyId)
+      .then((d) => setViewers(d.viewers || []))
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [storyId]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md animate-fade-in">
-      {/* Close button */}
-      <button
-        onClick={onClose}
-        className="absolute top-5 right-5 z-50 flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition"
-      >
-        <X className="h-6 w-6" />
-      </button>
-
-      {/* Main Story Container */}
-      <div
-        className="relative flex h-full max-h-[820px] w-full max-w-[420px] flex-col justify-between overflow-hidden rounded-2xl bg-neutral-900 shadow-2xl"
-      >
-        {/* Top Progress Bars */}
-        <div className="absolute top-3 inset-x-3 z-30 flex items-center gap-1.5">
-          {stories.map((story, idx) => (
-            <div key={story.id || idx} className="h-1 flex-1 overflow-hidden rounded-full bg-white/30">
-              <div
-                className="h-full bg-white transition-all duration-75"
-                style={{
-                  width:
-                    idx < currentIndex
-                      ? "100%"
-                      : idx === currentIndex
-                      ? `${progress}%`
-                      : "0%",
-                }}
-              />
+    <div className="absolute bottom-0 left-0 right-0 bg-white rounded-t-2xl max-h-72 overflow-y-auto z-20 shadow-xl">
+      <div className="sticky top-0 bg-white px-4 py-3 flex items-center justify-between border-b border-[#f0ece6]">
+        <div className="flex items-center gap-2">
+          <Eye className="w-4 h-4 text-[#71717a]" />
+          <span className="text-sm font-semibold text-[#18181b]">{viewers.length} views</span>
+        </div>
+        <button onClick={onClose} className="p-1 rounded-full hover:bg-[#f0ece6]">
+          <X className="w-4 h-4 text-[#71717a]" />
+        </button>
+      </div>
+      {loading ? (
+        <div className="p-6 text-center text-sm text-[#71717a]">Loading…</div>
+      ) : viewers.length === 0 ? (
+        <div className="p-6 text-center text-sm text-[#71717a]">No views yet</div>
+      ) : (
+        <div className="divide-y divide-[#f5f1eb]">
+          {viewers.map((v) => (
+            <div key={v._id} className="flex items-center gap-3 px-4 py-2.5">
+              <img src={v.avatar} alt={v.username} className="w-8 h-8 rounded-full object-cover border border-[#e8e2d9]" onError={(e) => { e.target.src = "/default-avatar.svg"; }} />
+              <div>
+                <p className="text-sm font-semibold text-[#18181b]">@{v.username}</p>
+                <p className="text-xs text-[#71717a]">{v.fullName}</p>
+              </div>
             </div>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
 
-        {/* Story Author Header */}
-        <div className="absolute top-7 inset-x-3 z-30 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+// ─── Main viewer ─────────────────────────────────────────────────────────────
+export default function StoryViewerModal({
+  tray,            // array of { author, stories[], isOwnStory }
+  initialTrayIdx = 0,
+  onClose,
+  currentUser,
+  onDeleteStory,
+}) {
+  const [trayIdx, setTrayIdx] = useState(initialTrayIdx);
+  const [slideIdx, setSlideIdx] = useState(0);
+  const [progress, setProgress] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [reaction, setReaction] = useState(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showViewers, setShowViewers] = useState(false);
+  const [isSendingReply, setIsSendingReply] = useState(false);
+
+  const videoRef = useRef(null);
+  const intervalRef = useRef(null);
+  const progressRef = useRef(0);
+
+  const currentEntry = tray?.[trayIdx];
+  const currentStories = currentEntry?.stories || [];
+  const currentStory = currentStories[slideIdx];
+  const activeSlide = currentStory?.slides?.[0] || currentStory;
+  const isOwner = currentEntry?.isOwnStory;
+  const totalSlides = currentStories.length;
+  const isVideo = activeSlide?.mediaType === "video";
+
+  // ── Auto-advance timer ────────────────────────────────────────────────────
+  const advanceSlide = useCallback(() => {
+    setSlideIdx((prev) => {
+      if (prev + 1 < totalSlides) return prev + 1;
+      // Move to next user in tray
+      setTrayIdx((ti) => {
+        if (ti + 1 < (tray?.length || 0)) { return ti + 1; }
+        onClose?.();
+        return ti;
+      });
+      return 0;
+    });
+    setProgress(0);
+    progressRef.current = 0;
+  }, [totalSlides, tray?.length, onClose]);
+
+  // Start/reset timer whenever slide changes
+  useEffect(() => {
+    progressRef.current = 0;
+    setProgress(0);
+    clearInterval(intervalRef.current);
+
+    if (isVideo) return; // Video drives its own duration via onEnded
+
+    const duration = currentStory?.slides?.[0]?.duration
+      ? currentStory.slides[0].duration * 1000
+      : SLIDE_DURATION;
+
+    intervalRef.current = setInterval(() => {
+      if (isPaused) return;
+      progressRef.current += 100;
+      setProgress(Math.min((progressRef.current / duration) * 100, 100));
+      if (progressRef.current >= duration) {
+        clearInterval(intervalRef.current);
+        advanceSlide();
+      }
+    }, 100);
+
+    return () => clearInterval(intervalRef.current);
+  }, [slideIdx, trayIdx, isPaused, isVideo, advanceSlide]);
+
+  // Video sync
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (isPaused) vid.pause();
+    else vid.play().catch(() => {});
+    vid.muted = isMuted;
+  }, [isPaused, isMuted, slideIdx, trayIdx]);
+
+  // Record view
+  useEffect(() => {
+    if (currentStory?._id || currentStory?.id) {
+      markStoryViewed(currentStory._id || currentStory.id, slideIdx).catch(() => {});
+    }
+  }, [trayIdx, slideIdx]);
+
+  // ── Navigation ─────────────────────────────────────────────────────────────
+  const goNext = () => {
+    setReaction(null);
+    setShowEmojiPicker(false);
+    setShowViewers(false);
+    if (slideIdx + 1 < totalSlides) {
+      setSlideIdx((p) => p + 1);
+    } else if (trayIdx + 1 < (tray?.length || 0)) {
+      setTrayIdx((p) => p + 1);
+      setSlideIdx(0);
+    } else {
+      onClose?.();
+    }
+    setProgress(0);
+    progressRef.current = 0;
+  };
+
+  const goPrev = () => {
+    setReaction(null);
+    setShowEmojiPicker(false);
+    setShowViewers(false);
+    if (slideIdx > 0) {
+      setSlideIdx((p) => p - 1);
+    } else if (trayIdx > 0) {
+      setTrayIdx((p) => p - 1);
+      setSlideIdx(0);
+    }
+    setProgress(0);
+    progressRef.current = 0;
+  };
+
+  // ── Delete ─────────────────────────────────────────────────────────────────
+  const handleDelete = async () => {
+    const id = currentStory?._id || currentStory?.id;
+    if (!id) return;
+    try {
+      await deleteStory(id);
+      onDeleteStory?.(id);
+      goNext();
+    } catch {}
+  };
+
+  // ── Reaction ───────────────────────────────────────────────────────────────
+  const handleReact = async (emoji) => {
+    const id = currentStory?._id || currentStory?.id;
+    if (!id) return;
+    setShowEmojiPicker(false);
+    if (reaction === emoji) {
+      await unreactToStory(id).catch(() => {});
+      setReaction(null);
+    } else {
+      await reactToStory(id, emoji).catch(() => {});
+      setReaction(emoji);
+    }
+  };
+
+  // ── Reply ──────────────────────────────────────────────────────────────────
+  const handleSendReply = async () => {
+    if (!replyText.trim()) return;
+    const id = currentStory?._id || currentStory?.id;
+    if (!id) return;
+    setIsSendingReply(true);
+    try {
+      await replyToStory(id, replyText.trim());
+      setReplyText("");
+    } catch {}
+    setIsSendingReply(false);
+  };
+
+  if (!currentEntry || !currentStory) return null;
+
+  const mediaUrl = activeSlide?.mediaUrl || currentStory?.mediaUrl || "";
+  const caption = activeSlide?.caption || currentStory?.caption || "";
+  const sticker = activeSlide?.sticker || "";
+  const bgColor = activeSlide?.bgColor || "#1a1a1a";
+  const textColor = activeSlide?.textColor || "#ffffff";
+  const isTextStory = activeSlide?.mediaType === "text";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90">
+      {/* Click-away close */}
+      <div className="absolute inset-0" onClick={onClose} />
+
+      {/* Story card */}
+      <div
+        className="relative w-full max-w-sm h-full max-h-[90vh] rounded-2xl overflow-hidden flex flex-col select-none"
+        style={{ backgroundColor: isTextStory ? bgColor : "#000" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Progress bars */}
+        <StoryProgressBars total={totalSlides} current={slideIdx} progress={progress} />
+
+        {/* Top bar */}
+        <div className="flex items-center gap-3 px-3 py-2 z-10">
+          <Link to={`/u/${currentEntry.author?.username}`} onClick={onClose}>
             <img
-              src={activeStory.avatar || "/default-avatar.svg"}
-              alt={activeStory.name}
-              className="h-9 w-9 rounded-full object-cover ring-2 ring-white/60"
+              src={currentEntry.author?.avatar || "/default-avatar.svg"}
+              alt={currentEntry.author?.username}
+              className="w-9 h-9 rounded-full border-2 border-white object-cover"
+              onError={(e) => { e.target.src = "/default-avatar.svg"; }}
             />
-            <div className="leading-tight text-white drop-shadow">
-              <p className="text-[13px] font-semibold">{activeStory.name}</p>
-              <p className="text-[11px] text-white/80">
-                {activeStory.createdAt
-                  ? new Date(activeStory.createdAt).toLocaleDateString()
-                  : ""}
-              </p>
-            </div>
+          </Link>
+          <div className="flex-1">
+            <Link to={`/u/${currentEntry.author?.username}`} onClick={onClose} className="text-sm font-bold text-white hover:underline">
+              @{currentEntry.author?.username}
+            </Link>
+            <p className="text-[11px] text-white/60">
+              {currentStory?.createdAt ? new Date(currentStory.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
+            </p>
           </div>
-
-          <div className="flex items-center gap-2">
+          {/* Controls */}
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={() => setIsPaused(!isPaused)}
-              className="rounded-full bg-black/40 p-1.5 text-white backdrop-blur-xs hover:bg-black/60 transition"
+              className="p-1.5 rounded-full text-white hover:bg-white/20"
+              onClick={() => setIsPaused((v) => !v)}
             >
-              {isPaused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+              {isPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
             </button>
-            {isOwner && onDeleteStory && (
-              <button
-                onClick={() => onDeleteStory(activeStory.id)}
-                className="rounded-full bg-rose-600/80 p-1.5 text-white hover:bg-rose-600 transition"
-                title="Delete story"
-              >
-                <Trash2 className="h-4 w-4" />
+            {isVideo && (
+              <button className="p-1.5 rounded-full text-white hover:bg-white/20" onClick={() => setIsMuted((v) => !v)}>
+                {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
               </button>
             )}
+            {isOwner && (
+              <button className="p-1.5 rounded-full text-white hover:bg-white/20" onClick={() => setShowViewers((v) => !v)}>
+                <Eye className="w-4 h-4" />
+              </button>
+            )}
+            {isOwner && (
+              <button className="p-1.5 rounded-full text-white hover:bg-red-500/80" onClick={handleDelete}>
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+            <button className="p-1.5 rounded-full text-white hover:bg-white/20" onClick={onClose}>
+              <X className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
-        {/* Story Media (Image or Video) */}
-        <div className="relative h-full w-full bg-neutral-950 flex items-center justify-center">
-          {activeStory.mediaUrl?.endsWith(".mp4") || activeStory.mediaUrl?.includes("video") || activeStory.type === "video" ? (
+        {/* Media / Content */}
+        <div
+          className="flex-1 relative overflow-hidden flex items-center justify-center cursor-pointer"
+          onPointerDown={() => setIsPaused(true)}
+          onPointerUp={() => setIsPaused(false)}
+        >
+          {isTextStory ? (
+            <div className="text-center px-8" style={{ color: textColor }}>
+              <p className="text-2xl font-bold leading-snug">{activeSlide?.textContent || ""}</p>
+              {sticker && <span className="text-5xl mt-3 block">{sticker}</span>}
+            </div>
+          ) : isVideo ? (
             <video
               ref={videoRef}
-              src={activeStory.mediaUrl}
-              autoPlay
-              loop
+              src={mediaUrl}
+              className="w-full h-full object-contain"
               playsInline
-              muted
-              className="h-full w-full object-cover"
+              muted={isMuted}
+              onEnded={advanceSlide}
+              onLoadedData={() => {
+                if (!isPaused) videoRef.current?.play().catch(() => {});
+              }}
             />
           ) : (
             <img
-              src={activeStory.mediaUrl || "/profile/post_1_kyoto_lanterns.png"}
-              alt="Story content"
-              className="h-full w-full object-cover"
+              src={mediaUrl}
+              alt="story"
+              className="w-full h-full object-contain"
+              onError={(e) => { e.target.src = "/default-story.jpg"; }}
             />
           )}
 
-          {/* Touch navigation & center pause/resume zones */}
-          <div
-            onClick={handlePrev}
-            className="absolute left-0 top-16 bottom-28 w-1/4 cursor-pointer z-20"
-          />
-          <div
-            onClick={() => setIsPaused((prev) => !prev)}
-            title={isPaused ? "Tap to resume" : "Tap to pause"}
-            className="absolute left-1/4 right-1/4 top-16 bottom-28 cursor-pointer z-20 flex items-center justify-center"
-          >
-            {isPaused && (
-              <div className="rounded-full bg-black/55 px-3.5 py-1.5 text-xs font-semibold text-white backdrop-blur-md flex items-center gap-1.5 shadow-lg">
-                <Pause className="h-3.5 w-3.5" />
-                <span>Paused</span>
-              </div>
-            )}
-          </div>
-          <div
-            onClick={handleNext}
-            className="absolute right-0 top-16 bottom-28 w-1/4 cursor-pointer z-20"
-          />
+          {/* Sticker overlay for media */}
+          {!isTextStory && sticker && (
+            <span className="absolute bottom-16 left-1/2 -translate-x-1/2 text-4xl pointer-events-none">{sticker}</span>
+          )}
 
-          {/* Story Caption */}
-          {activeStory.caption && (
-            <div className="absolute bottom-24 inset-x-4 z-30 rounded-xl bg-black/60 p-3 text-center text-[13.5px] font-medium text-white backdrop-blur-md">
-              {activeStory.caption}
+          {/* Caption overlay */}
+          {caption && (
+            <div className="absolute bottom-2 left-0 right-0 px-4">
+              <p className="text-sm text-white font-medium text-center drop-shadow-md">{caption}</p>
             </div>
           )}
+
+          {/* Tap nav zones */}
+          <button className="absolute left-0 top-0 h-full w-1/3 opacity-0" onClick={(e) => { e.stopPropagation(); goPrev(); }} />
+          <button className="absolute right-0 top-0 h-full w-1/3 opacity-0" onClick={(e) => { e.stopPropagation(); goNext(); }} />
         </div>
 
-        {/* Story Quick Reactions & Reply Bar */}
-        <div className="absolute bottom-3 inset-x-3 z-30 space-y-2">
-          {/* Instagram-style Quick Emoji Reactions */}
-          <div className="flex items-center justify-around rounded-full bg-black/40 backdrop-blur-md py-1.5 px-3">
-            {["❤️", "🔥", "😂", "😮", "👏", "🎉"].map((emoji) => (
+        {/* Prev / Next arrows */}
+        {trayIdx > 0 || slideIdx > 0 ? (
+          <button
+            className="absolute left-2 top-1/2 -translate-y-1/2 bg-black/40 hover:bg-black/60 text-white rounded-full p-1.5 z-10"
+            onClick={goPrev}
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+        ) : null}
+        <button
+          className="absolute right-2 top-1/2 -translate-y-1/2 bg-black/40 hover:bg-black/60 text-white rounded-full p-1.5 z-10"
+          onClick={goNext}
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+
+        {/* Bottom: reply + reaction */}
+        {!isOwner && (
+          <div className="bg-black/50 backdrop-blur-sm px-3 py-2 flex items-center gap-2 z-10">
+            <input
+              type="text"
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSendReply()}
+              placeholder="Reply…"
+              className="flex-1 bg-white/10 text-white placeholder-white/50 text-sm rounded-full px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-white/40"
+            />
+            {/* Quick emoji reactions */}
+            <div className="relative">
               <button
-                key={emoji}
-                type="button"
-                onClick={() => {
-                  if (onReply) onReply(activeStory.id, emoji);
-                }}
-                className="text-[18px] transition hover:scale-130 active:scale-95"
+                className="p-1.5 text-white hover:bg-white/20 rounded-full"
+                onClick={() => setShowEmojiPicker((v) => !v)}
               >
-                {emoji}
+                <Heart className={`w-5 h-5 ${reaction ? "fill-rose-500 text-rose-500" : ""}`} />
               </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <form onSubmit={handleSendReply} className="flex flex-1 items-center rounded-full bg-white/20 backdrop-blur-md px-3.5 py-2 ring-1 ring-white/30">
-              <input
-                type="text"
-                value={replyText}
-                onFocus={() => setIsPaused(true)}
-                onBlur={() => setIsPaused(false)}
-                onChange={(e) => setReplyText(e.target.value)}
-                placeholder={`Reply to ${activeStory.name}...`}
-                className="w-full bg-transparent text-[13px] text-white placeholder-white/70 outline-none"
-              />
-              {replyText.trim() && (
-                <button type="submit" className="text-white hover:text-white/80">
-                  <Send className="h-4 w-4" />
-                </button>
+              {showEmojiPicker && (
+                <div className="absolute bottom-10 right-0 bg-white rounded-2xl shadow-xl p-2 flex gap-1 z-30">
+                  {EMOJI_QUICK.map((e) => (
+                    <button
+                      key={e}
+                      className={`text-xl p-1.5 rounded-xl hover:bg-[#f0ece6] transition-all ${reaction === e ? "bg-rose-50 scale-125" : ""}`}
+                      onClick={() => handleReact(e)}
+                    >
+                      {e}
+                    </button>
+                  ))}
+                </div>
               )}
-            </form>
-
+            </div>
             <button
-              onClick={() => {
-                setIsLiked(!isLiked);
-                if (!isLiked && onReply) onReply(activeStory.id, "❤️");
-              }}
-              className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md transition ${
-                isLiked ? "bg-rose-600 text-white" : "bg-white/20 text-white hover:bg-white/30"
-              }`}
+              onClick={handleSendReply}
+              disabled={!replyText.trim() || isSendingReply}
+              className="p-1.5 text-white hover:bg-white/20 rounded-full disabled:opacity-40"
             >
-              <Heart className={`h-5 w-5 ${isLiked ? "fill-white" : ""}`} />
+              <Send className="w-5 h-5" />
             </button>
           </div>
-        </div>
+        )}
+
+        {/* Viewer list panel (owner) */}
+        {showViewers && currentStory?._id && (
+          <ViewerListPanel
+            storyId={currentStory._id || currentStory.id}
+            onClose={() => setShowViewers(false)}
+          />
+        )}
       </div>
 
-      {/* Prev / Next desktop controls */}
-      {currentIndex > 0 && (
+      {/* Tray navigation arrows (outside card) */}
+      {trayIdx > 0 && (
         <button
-          onClick={handlePrev}
-          className="absolute left-8 top-1/2 -translate-y-1/2 hidden md:flex h-12 w-12 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30 transition"
+          className="absolute left-4 top-1/2 -translate-y-1/2 bg-white/10 hover:bg-white/20 text-white rounded-full p-2 z-50"
+          onClick={() => { setTrayIdx((p) => Math.max(0, p - 1)); setSlideIdx(0); setProgress(0); }}
         >
-          <ChevronLeft className="h-6 w-6" />
+          <ChevronLeft className="w-6 h-6" />
         </button>
       )}
-      {currentIndex < stories.length - 1 && (
+      {trayIdx < (tray?.length || 0) - 1 && (
         <button
-          onClick={handleNext}
-          className="absolute right-8 top-1/2 -translate-y-1/2 hidden md:flex h-12 w-12 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30 transition"
+          className="absolute right-4 top-1/2 -translate-y-1/2 bg-white/10 hover:bg-white/20 text-white rounded-full p-2 z-50"
+          onClick={() => { setTrayIdx((p) => Math.min(tray.length - 1, p + 1)); setSlideIdx(0); setProgress(0); }}
         >
-          <ChevronRight className="h-6 w-6" />
+          <ChevronRight className="w-6 h-6" />
         </button>
       )}
     </div>

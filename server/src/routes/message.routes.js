@@ -1,17 +1,17 @@
 const express = require("express");
 const router = express.Router();
+const mongoose = require("mongoose");
 const store = require("../config/store");
 const { getIO } = require("../config/socket");
 const authenticate = require("../middleware/auth.middleware");
+const rateLimit = require("../middleware/rateLimit.middleware");
 const User = require("../modules/users/user.model");
+const Block = require("../modules/users/block.model");
+const Conversation = require("../modules/messages/conversation.model");
+const messageService = require("../modules/messages/message.service");
+const searchService = require("../modules/search/search.service");
 
 router.use(authenticate);
-
-const emitConversationUpdate = (io, conversation, event) => {
-  for (const participantId of conversation.participants || []) {
-    io.to(`user:${participantId}`).emit("conversation:updated", event);
-  }
-};
 
 // GET Notes
 router.get("/notes", (req, res) => {
@@ -31,7 +31,7 @@ router.post("/notes", (req, res) => {
       io.to(`user:${userId}`).emit("notes:updated", { userId, notes });
       io.emit("notes:updated", { userId });
     }
-  } catch (e) {}
+  } catch {}
   res.json({ success: true, notes });
 });
 
@@ -45,97 +45,56 @@ router.delete("/notes", (req, res) => {
       io.to(`user:${userId}`).emit("notes:updated", { userId, notes });
       io.emit("notes:updated", { userId });
     }
-  } catch (e) {}
+  } catch {}
   res.json({ success: true, notes });
 });
 
-// POST Reply to Note
-router.post("/notes/:id/reply", async (req, res) => {
-  const { id } = req.params;
-  const { text } = req.body;
-  const userId = req.user.id;
-  if (!text || !text.trim()) {
-    return res.status(400).json({ success: false, message: "Reply text is required" });
-  }
-
-  let targetConvId = id;
-  let result = store.sendMessage(targetConvId, { text: `Replying to note: "${text.trim()}"`, senderId: userId });
-  if (!result) {
-    // id may be the note author's userId — find or create direct conversation
-    const targetUser = store.findUser(id) || (await User.findById(id).select("_id username fullName avatar").catch(() => null));
-    if (targetUser) {
-      store.initializeUser(targetUser);
-      const conv = store.createConversation({
-        userId: (targetUser._id || targetUser.id).toString(),
-        name: targetUser.fullName || targetUser.name || targetUser.username,
-        username: targetUser.username,
-        avatar: targetUser.avatar || "/default-avatar.svg",
-        currentUserId: userId,
-      });
-      if (conv) {
-        targetConvId = conv.id;
-        result = store.sendMessage(targetConvId, { text: `Replying to note: "${text.trim()}"`, senderId: userId });
-      }
-    }
-  }
-  if (!result) {
-    return res.status(404).json({ success: false, message: "Conversation not found" });
-  }
+// POST Reply to Note (creates/uses MongoDB conversation)
+router.post("/notes/:id/reply", async (req, res, next) => {
   try {
-    const io = getIO();
-    if (io) {
-      io.to(`chat:${targetConvId}`).emit("message:received", { chatId: targetConvId, message: result.message });
-      emitConversationUpdate(io, result.conversation, { conversationId: targetConvId });
+    const { id } = req.params;
+    const { text } = req.body;
+    const userId = req.user.id;
+    if (!text || !text.trim()) {
+      return res.status(400).json({ success: false, message: "Reply text is required" });
     }
-  } catch (e) {}
 
-  res.json({ success: true, message: result.message, conversationId: targetConvId });
+    let targetConvId = id;
+    if (!mongoose.isValidObjectId(id) || !(await Conversation.exists({ _id: id, participants: userId }))) {
+      const conv = await messageService.getOrCreateDirectConversation(userId, id);
+      targetConvId = conv.id;
+    }
+
+    const result = await messageService.sendMessage(targetConvId, userId, {
+      text: `Replying to note: "${text.trim()}"`,
+    });
+    res.json({ success: true, message: result.message, conversationId: targetConvId });
+  } catch (err) {
+    next(err);
+  }
 });
 
-// GET Conversations List
-router.get("/conversations", (req, res) => {
-  const userId = req.user.id;
-  const { q = "", tab = "all" } = req.query;
-  const conversations = store.getConversations(userId, q, tab);
-  res.json({
-    success: true,
-    count: conversations.length,
-    conversations,
-  });
-});
-
+// GET People for '+' New Message modal (includes followed users, shows existing conversation status)
 router.get("/people", async (req, res, next) => {
-  const query = String(req.query.q || "").trim();
-  const viewerId = req.user.id;
-
   try {
-    const filter = {
-      _id: { $ne: viewerId },
-      isActive: true,
-      emailVerified: true,
-    };
+    const query = String(req.query.q || "").trim();
+    const viewerId = req.user.id;
+    const { people } = await searchService.searchPeople(query, viewerId, { page: 1, limit: 30 });
 
-    if (query.length >= 1) {
-      const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      filter.$or = [
-        { username: { $regex: escapedQuery, $options: "i" } },
-        { fullName: { $regex: escapedQuery, $options: "i" } },
-      ];
-    }
-
-    const people = await User.find(filter)
-      .select("_id username fullName avatar")
-      .sort({ username: 1 })
-      .limit(30)
+    const existingConvs = await Conversation.find({ participants: viewerId, isGroup: false })
+      .select("_id participants")
       .lean();
+    const convByUser = new Map();
+    existingConvs.forEach((c) => {
+      const other = (c.participants || []).find((p) => String(p) !== String(viewerId));
+      if (other) convByUser.set(String(other), String(c._id));
+    });
 
     return res.json({
       success: true,
-      people: people.map((person) => ({
-        id: person._id.toString(),
-        name: person.fullName || person.username,
-        username: person.username,
-        avatar: person.avatar || "/default-avatar.svg",
+      people: people.map((p) => ({
+        ...p,
+        existingConversationId: convByUser.get(String(p.id)) || null,
       })),
     });
   } catch (error) {
@@ -143,195 +102,249 @@ router.get("/people", async (req, res, next) => {
   }
 });
 
-// POST Create Conversation
-router.post("/conversations", async (req, res, next) => {
-  const currentUserId = req.user.id;
+// GET Conversations List
+router.get("/conversations", async (req, res, next) => {
   try {
-    const targetUserId = req.body?.userId || req.body?.recipientId;
-    let target = null;
-    if (targetUserId) {
-      target = await User.findById(targetUserId).select(
-        "_id username email fullName avatar bio website location pronouns cover isPrivate"
-      );
-    }
-    if (!target && targetUserId) {
-      target = store.findUser(targetUserId);
-    }
-    if (!target) {
-      return res.status(404).json({ success: false, message: "User not found" });
-    }
-    store.initializeUser(target);
-    const conv = store.createConversation({
-      userId: (target._id || target.id).toString(),
-      name: target.fullName || target.name || target.username,
-      username: target.username,
-      avatar: target.avatar || "/default-avatar.svg",
-      currentUserId,
+    const userId = req.user.id;
+    const { q = "", tab = "all" } = req.query;
+    const conversations = await messageService.listConversations(userId, { q, tab });
+    res.json({
+      success: true,
+      count: conversations.length,
+      conversations,
     });
-    if (!conv) {
-      return res.status(400).json({ success: false, message: "Could not create conversation" });
-    }
-    return res.status(201).json({ success: true, conversation: conv });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST Create or Open Direct Conversation
+router.post("/conversations", async (req, res, next) => {
+  try {
+    const currentUserId = req.user.id;
+    const targetUserId = req.body?.userId || req.body?.recipientId;
+    const conversation = await messageService.getOrCreateDirectConversation(currentUserId, targetUserId);
+    return res.status(201).json({ success: true, conversation });
   } catch (error) {
     return next(error);
   }
 });
 
-// GET Single Conversation with Messages
-router.get("/conversations/:id", (req, res) => {
-  const conv = store.getConversationById(req.params.id, req.user.id);
-  if (!conv) {
-    return res.status(404).json({ success: false, message: "Conversation not found" });
+// GET Single Conversation with Cursor-Paginated Messages
+router.get("/conversations/:id", async (req, res, next) => {
+  try {
+    const { before = null, limit = 30 } = req.query;
+    const conversation = await messageService.getConversationWithMessages(
+      req.params.id,
+      req.user.id,
+      { before, limit }
+    );
+    res.json({ success: true, conversation });
+  } catch (err) {
+    next(err);
   }
-  res.json({ success: true, conversation: conv });
 });
 
-// DELETE Conversation
-router.delete("/conversations/:id", (req, res) => {
-  const result = store.deleteConversation(req.params.id, req.user.id);
-  if (!result.success) {
-    return res.status(404).json({ success: false, message: "Conversation not found" });
+// DELETE / Hide Conversation for Current User
+router.delete("/conversations/:id", async (req, res, next) => {
+  try {
+    await messageService.deleteConversationForUser(req.params.id, req.user.id);
+    res.json({ success: true, message: "Conversation deleted" });
+  } catch (err) {
+    next(err);
   }
-  res.json({ success: true, message: "Conversation deleted" });
 });
 
-// POST Send Message (with Reply & Forward support)
-router.post("/conversations/:id/messages", (req, res) => {
-  const userId = req.user.id;
-  const { text, type = "text", mediaUrl = null, replyTo = null, forwarded = false } = req.body;
-  if (!text && !mediaUrl) {
-    return res.status(400).json({ success: false, message: "Message content or attachment is required" });
+// POST Mark Conversation Read
+router.post("/conversations/:id/read", async (req, res, next) => {
+  try {
+    const result = await messageService.markConversationRead(req.params.id, req.user.id);
+    if (!result) return res.status(404).json({ success: false, message: "Conversation not found" });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
   }
+});
 
-  const result = store.sendMessage(req.params.id, { text, type, mediaUrl, replyTo, forwarded, senderId: userId });
-  if (!result) {
-    return res.status(404).json({ success: false, message: "Conversation not found" });
+// POST Accept Message Request
+router.post("/conversations/:id/accept", async (req, res, next) => {
+  try {
+    const result = await messageService.acceptMessageRequest(req.params.id, req.user.id);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
   }
+});
 
-  // Real-time broadcast via Socket.io
-  const io = getIO();
-  if (io) {
-    io.to(`chat:${req.params.id}`).emit("message:received", {
-      chatId: req.params.id,
-      message: result.message,
-    });
-    emitConversationUpdate(io, result.conversation, {
-      chatId: req.params.id,
-      lastMessage: result.conversation.lastMessage,
-      time: result.conversation.time,
-    });
+// POST Pin / Archive / Mute Conversation
+router.post("/conversations/:id/pin", async (req, res, next) => {
+  try {
+    const result = await messageService.toggleConversationFlag(req.params.id, req.user.id, "pinnedBy");
+    res.json({ success: true, isPinned: result.pinnedBy });
+  } catch (err) {
+    next(err);
   }
+});
 
-  res.status(201).json({ success: true, ...result });
+router.post("/conversations/:id/archive", async (req, res, next) => {
+  try {
+    const result = await messageService.toggleConversationFlag(req.params.id, req.user.id, "archivedBy");
+    res.json({ success: true, isArchived: result.archivedBy });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/conversations/:id/mute", async (req, res, next) => {
+  try {
+    const result = await messageService.toggleConversationFlag(req.params.id, req.user.id, "mutedBy");
+    res.json({ success: true, isMuted: result.mutedBy });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST Toggle Block User in Conversation
+router.post("/conversations/:id/block", async (req, res, next) => {
+  try {
+    const conv = await Conversation.findOne({ _id: req.params.id, participants: req.user.id }).lean();
+    if (!conv) return res.status(404).json({ success: false, message: "Conversation not found" });
+    const targetId = conv.participants.find((p) => String(p) !== String(req.user.id));
+    if (!targetId) return res.status(400).json({ success: false, message: "Invalid conversation" });
+
+    const existing = await Block.findOne({ blockerId: req.user.id, blockedId: targetId });
+    let isBlocked = false;
+    if (existing) {
+      await Block.deleteOne({ _id: existing._id });
+      isBlocked = false;
+    } else {
+      await Block.create({ blockerId: req.user.id, blockedId: targetId });
+      isBlocked = true;
+    }
+    res.json({ success: true, isBlocked });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST Send Message
+router.post(
+  "/conversations/:id/messages",
+  rateLimit("message", 60, 60),
+  async (req, res, next) => {
+    try {
+      const result = await messageService.sendMessage(req.params.id, req.user.id, req.body || {});
+      res.status(201).json({ success: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// PATCH Edit Own Message
+router.patch("/conversations/:id/messages/:messageId", async (req, res, next) => {
+  try {
+    const result = await messageService.editMessage(
+      req.params.id,
+      req.params.messageId,
+      req.user.id,
+      req.body?.text
+    );
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST React to a Message with Emoji
-router.post("/conversations/:id/messages/:messageId/react", (req, res) => {
-  const { emoji } = req.body;
-  if (!emoji) {
-    return res.status(400).json({ success: false, message: "Emoji is required" });
+router.post("/conversations/:id/messages/:messageId/react", async (req, res, next) => {
+  try {
+    const { emoji } = req.body || {};
+    if (!emoji) return res.status(400).json({ success: false, message: "Emoji is required" });
+    const result = await messageService.reactToMessage(
+      req.params.id,
+      req.params.messageId,
+      req.user.id,
+      emoji
+    );
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
   }
-
-  const result = store.reactToMessage(req.params.id, req.params.messageId, emoji, req.user.id);
-  if (!result) {
-    return res.status(404).json({ success: false, message: "Message not found" });
-  }
-
-  const io = getIO();
-  if (io) {
-    io.to(`chat:${req.params.id}`).emit("message:reacted", result);
-  }
-
-  res.json({ success: true, ...result });
-});
-
-// POST Forward Message to Target Chats
-router.post("/conversations/:id/messages/:messageId/forward", (req, res) => {
-  const { targetChatIds } = req.body;
-  if (!Array.isArray(targetChatIds) || targetChatIds.length === 0) {
-    return res.status(400).json({ success: false, message: "targetChatIds array is required" });
-  }
-
-  const results = store.forwardMessage(req.params.id, req.params.messageId, targetChatIds, req.user.id);
-  if (!results) {
-    return res.status(404).json({ success: false, message: "Message or source chat not found" });
-  }
-
-  const io = getIO();
-  if (io) {
-    results.forEach((r) => {
-      io.to(`chat:${r.chatId}`).emit("message:received", {
-        chatId: r.chatId,
-        message: r.message,
-      });
-      emitConversationUpdate(io, r.conversation, {
-        chatId: r.chatId,
-        lastMessage: r.conversation.lastMessage,
-        time: r.conversation.time,
-      });
-    });
-  }
-
-  res.json({ success: true, count: results.length, forwarded: results });
-});
-
-// DELETE Unsend Message
-router.delete("/conversations/:id/messages/:messageId", (req, res) => {
-  const conversation = store.getConversationById(req.params.id, req.user.id);
-  const result = store.unsendMessage(req.params.id, req.params.messageId, req.user.id);
-  if (!result) {
-    return res.status(404).json({ success: false, message: "Message not found" });
-  }
-
-  const io = getIO();
-  if (io) {
-    io.to(`chat:${req.params.id}`).emit("message:unsent", {
-      chatId: req.params.id,
-      messageId: req.params.messageId,
-      lastMessage: result.lastMessage,
-    });
-    emitConversationUpdate(io, conversation, {
-      chatId: req.params.id,
-      lastMessage: result.lastMessage,
-      time: "Just now",
-    });
-  }
-
-  res.json({ success: true, ...result });
 });
 
 // POST Toggle Like on a Message
-router.post("/conversations/:id/messages/:messageId/like", (req, res) => {
-  const result = store.toggleLikeMessage(req.params.id, req.params.messageId, req.user.id);
-  if (!result) {
-    return res.status(404).json({ success: false, message: "Message not found" });
+router.post("/conversations/:id/messages/:messageId/like", async (req, res, next) => {
+  try {
+    const result = await messageService.reactToMessage(
+      req.params.id,
+      req.params.messageId,
+      req.user.id,
+      "❤️"
+    );
+    const isLiked = result.reactions.some(
+      (r) => r.userId === String(req.user.id) && r.emoji === "❤️"
+    );
+    const io = getIO();
+    if (io) {
+      io.to(`chat:${req.params.id}`).emit("message:liked", {
+        chatId: req.params.id,
+        messageId: req.params.messageId,
+        isLiked,
+      });
+    }
+    res.json({ success: true, isLiked, ...result });
+  } catch (err) {
+    next(err);
   }
-
-  // Real-time broadcast via Socket.io
-  const io = getIO();
-  if (io) {
-    io.to(`chat:${req.params.id}`).emit("message:liked", result);
-  }
-
-  res.json({ success: true, ...result });
 });
 
-// POST Toggle Mute Conversation
-router.post("/conversations/:id/mute", (req, res) => {
-  const result = store.toggleMuteConversation(req.params.id, req.user.id);
-  if (!result) {
-    return res.status(404).json({ success: false, message: "Conversation not found" });
+// POST Forward Message
+router.post("/conversations/:id/messages/:messageId/forward", async (req, res, next) => {
+  try {
+    const { targetChatIds } = req.body || {};
+    if (!Array.isArray(targetChatIds) || targetChatIds.length === 0) {
+      return res.status(400).json({ success: false, message: "targetChatIds array is required" });
+    }
+    const results = await messageService.forwardMessage(
+      req.params.id,
+      req.params.messageId,
+      targetChatIds,
+      req.user.id
+    );
+    res.json({ success: true, count: results.length, forwarded: results });
+  } catch (err) {
+    next(err);
   }
-  res.json({ success: true, ...result });
 });
 
-// POST Toggle Block User
-router.post("/conversations/:id/block", (req, res) => {
-  const result = store.toggleBlockConversation(req.params.id, req.user.id);
-  if (!result) {
-    return res.status(404).json({ success: false, message: "Conversation not found" });
+// POST Report Message
+router.post("/conversations/:id/messages/:messageId/report", async (req, res, next) => {
+  try {
+    const result = await messageService.reportMessage(
+      req.params.id,
+      req.params.messageId,
+      req.user.id,
+      req.body?.reason
+    );
+    res.status(201).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
   }
-  res.json({ success: true, ...result });
+});
+
+// DELETE Unsend Message
+router.delete("/conversations/:id/messages/:messageId", async (req, res, next) => {
+  try {
+    const result = await messageService.unsendMessage(
+      req.params.id,
+      req.params.messageId,
+      req.user.id
+    );
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
 });
 
 module.exports = router;

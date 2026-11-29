@@ -1,30 +1,81 @@
 import api from "../../api/axios";
 
-// Fetch Explore Feed (Supports category, view, search query, sorting)
-export const fetchExploreFeed = async ({
+// Fetch Explore Feed (Supports category, view, search query, sorting, pagination)
+export const fetchExploreFeedPage = async ({
   category = "for-you",
   view = "all",
   q = "",
   sort = "trending",
+  page = 1,
+  limit = 24,
 } = {}) => {
   const queryParams = new URLSearchParams({
     category,
     view,
     q,
     sort,
+    page: String(page),
+    limit: String(limit),
   }).toString();
 
   const { data } = await api.get(`/explore?${queryParams}`);
-  return data.items || [];
+  return {
+    items: data.items || [],
+    hasMore: Boolean(data.hasMore),
+    page: data.page || page,
+  };
 };
 
-// Fetch Explore Sidebar (Audio trends, popular creators, trending communities)
+export const fetchExploreFeed = async (params = {}) => {
+  const { items } = await fetchExploreFeedPage(params);
+  return items;
+};
+
+// Fetch Explore Sidebar (Audio trends, popular creators, trending hashtags)
 export const fetchExploreSidebar = async () => {
   const { data } = await api.get("/explore/sidebar");
   return {
     audioTrends: data.audioTrends || [],
     creators: data.creators || [],
     communities: data.communities || [],
+    trendingHashtags: data.trendingHashtags || [],
+  };
+};
+
+export const fetchSearchSuggestions = async (q = "", signal) => {
+  const { data } = await api.get(`/search/suggestions?q=${encodeURIComponent(q)}`, { signal });
+  return {
+    people: data.people || [],
+    hashtags: data.hashtags || [],
+    history: data.history || [],
+  };
+};
+
+export const fetchSearchHistory = async () => {
+  const { data } = await api.get("/search/history");
+  return data.history || [];
+};
+
+export const saveSearchHistory = async ({ query, type = "all", targetUsername = "" }) => {
+  const { data } = await api.post("/search/history", { query, type, targetUsername });
+  return data.entry;
+};
+
+export const deleteSearchHistoryItem = async (historyId) => {
+  const { data } = await api.delete(`/search/history/${historyId}`);
+  return data;
+};
+
+export const clearSearchHistory = async () => {
+  const { data } = await api.delete("/search/history");
+  return data;
+};
+
+export const fetchSuggestedAccounts = async ({ page = 1, limit = 15 } = {}) => {
+  const { data } = await api.get(`/users/suggestions?page=${page}&limit=${limit}`);
+  return {
+    suggestions: data.suggestions || [],
+    hasMore: Boolean(data.hasMore),
   };
 };
 

@@ -121,8 +121,8 @@ export default function NewMessageModal({ isOpen, onClose, onSelectUser }) {
                   </div>
                 </div>
 
-                <div className="rounded-full bg-black/5 px-3 py-1 text-xs font-semibold text-neutral-700">
-                  Chat
+                <div className="rounded-full bg-black/5 px-3 py-1 text-xs font-semibold text-neutral-700 shrink-0">
+                  {person.existingConversationId ? "Open Chat" : "Chat"}
                 </div>
               </div>
             ))

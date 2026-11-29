@@ -381,29 +381,55 @@ router.post("/posts/:postId/audio", (req, res) => {
   res.json({ success: true, audio });
 });
 
-// STORIES
-router.get("/stories", (req, res) => {
-  const stories = store.getStories(req.user.id);
-  res.json({ success: true, stories });
+// STORIES – proxied to MongoDB-backed story module
+// (kept here for backward-compat; canonical routes are /api/stories/*)
+const storyController = require("../modules/stories/story.controller");
+const storyService = require("../modules/stories/story.service");
+
+router.get("/stories", async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const tray = await storyService.getStoriesTray(userId);
+    // Flatten tray to the legacy flat-stories format the client already knows
+    const stories = tray.map((entry) => ({
+      id: entry.authorId,
+      name: entry.isOwnStory ? "Your story" : entry.author.username,
+      username: entry.author.username,
+      avatar: entry.author.avatar,
+      isYours: entry.isOwnStory,
+      hasUnseen: entry.hasUnseen,
+      stories: (entry.stories || []).map((s) => ({
+        id: s._id,
+        _id: s._id,
+        mediaUrl: s.slides?.[0]?.mediaUrl || "",
+        mediaType: s.slides?.[0]?.mediaType || "image",
+        caption: s.slides?.[0]?.caption || "",
+        expiresAt: s.expiresAt,
+        createdAt: s.createdAt,
+        isSeen: s.isSeen,
+        slides: s.slides,
+      })),
+    }));
+    res.json({ success: true, stories });
+  } catch (err) { next(err); }
 });
 
-router.post("/stories/:storyId/view", (req, res) => {
-  const story = store.viewStory(req.params.storyId, req.user.id);
-  res.json({ success: true, story });
+router.post("/stories/:storyId/view", storyController.viewStory);
+
+router.post("/stories", async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const { caption, mediaUrl, mediaType = "image" } = req.body;
+    // Legacy single-slide create
+    const story = await storyService.createStory(userId, {
+      slides: [{ mediaUrl: mediaUrl || "/default-story.jpg", mediaType, caption: caption || "" }],
+      audience: "followers",
+    });
+    res.status(201).json({ success: true, story });
+  } catch (err) { next(err); }
 });
 
-router.post("/stories", (req, res) => {
-  const story = store.addStory(req.body, req.user);
-  if (!story) return res.status(400).json({ success: false, message: "Could not create story" });
-  res.status(201).json({ success: true, story });
-});
-
-router.delete("/stories/:storyId", (req, res) => {
-  if (!store.deleteStory(req.params.storyId, req.user.id)) {
-    return res.status(404).json({ success: false, message: "Story not found" });
-  }
-  res.json({ success: true, message: "Story deleted" });
-});
+router.delete("/stories/:storyId", storyController.deleteStory);
 
 // GROUPS
 router.get("/groups", (req, res) => {
@@ -585,7 +611,7 @@ router.post("/sidebar/follow/:personId", async (req, res, next) => {
                 titleSuffix: " started following you.",
                 subtext: "Just now",
                 time: "Just now",
-                isFriendRequest: false,
+
                 createdAt: new Date().toISOString(),
               });
               store.saveData();
@@ -702,7 +728,7 @@ async function searchRegisteredUsers(query, viewerId) {
           bio: u.bio || "",
           subtitle: `@${u.username}`,
           isFollowing,
-          friendStatus: isFollowing ? "friends" : "idle",
+
         });
       });
     } catch {}
@@ -722,11 +748,16 @@ async function searchRegisteredUsers(query, viewerId) {
   return results;
 }
 
-// SEARCH PEOPLE
+// SEARCH PEOPLE (MongoDB-backed, preserves followed users)
 router.get("/search/people", async (req, res, next) => {
   try {
-    const { q = "" } = req.query;
+    const { q = "", page = 1, limit = 20 } = req.query;
     const userId = req.user?._id || req.user?.id;
+    if (mongoose.connection.readyState === 1) {
+      const searchService = require("../modules/search/search.service");
+      const result = await searchService.searchPeople(q, userId, { page, limit });
+      return res.json({ success: true, count: result.people.length, ...result });
+    }
     const people = await searchRegisteredUsers(q, userId);
     res.json({ success: true, count: people.length, people });
   } catch (err) {
@@ -734,14 +765,122 @@ router.get("/search/people", async (req, res, next) => {
   }
 });
 
-// SEARCH (Posts + People)
-router.get("/search", async (req, res, next) => {
+// SEARCH SUGGESTIONS (People + Hashtags + User Search History)
+router.get("/search/suggestions", async (req, res, next) => {
   try {
     const { q = "" } = req.query;
     const userId = req.user?._id || req.user?.id;
+    const searchService = require("../modules/search/search.service");
+    const suggestions = await searchService.getSearchSuggestions(q, userId);
+    res.json({ success: true, ...suggestions });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// SEARCH HISTORY (Authenticated, strictly scoped to req.user)
+router.get("/search/history", async (req, res, next) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, message: "Authentication required" });
+    const searchService = require("../modules/search/search.service");
+    const history = await searchService.getSearchHistory(userId);
+    res.json({ success: true, history });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/search/history", async (req, res, next) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, message: "Authentication required" });
+    const searchService = require("../modules/search/search.service");
+    const entry = await searchService.saveSearchHistory(userId, req.body || {});
+    res.status(201).json({ success: true, entry });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete("/search/history/:historyId", async (req, res, next) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, message: "Authentication required" });
+    const searchService = require("../modules/search/search.service");
+    const deleted = await searchService.deleteSearchHistoryItem(userId, req.params.historyId);
+    res.json({ success: true, deleted });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete("/search/history", async (req, res, next) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, message: "Authentication required" });
+    const searchService = require("../modules/search/search.service");
+    await searchService.clearSearchHistory(userId);
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// HASHTAGS SEARCH & DETAIL
+router.get("/hashtags", async (req, res, next) => {
+  try {
+    const { q = "", limit = 15 } = req.query;
+    const searchService = require("../modules/search/search.service");
+    const hashtags = await searchService.searchHashtags(q, { limit });
+    res.json({ success: true, hashtags });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/hashtags/:tag", async (req, res, next) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    const { page = 1, limit = 20, sort = "trending" } = req.query;
+    const searchService = require("../modules/search/search.service");
+    const detail = await searchService.getHashtagDetail(req.params.tag, userId, { page, limit, sort });
+    res.json({ success: true, ...detail });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GLOBAL SEARCH (People + Posts + Hashtags)
+router.get("/search", async (req, res, next) => {
+  try {
+    const { q = "", type = "all", sort = "relevant", page = 1, limit = 20 } = req.query;
+    const userId = req.user?._id || req.user?.id;
+    if (mongoose.connection.readyState === 1) {
+      const searchService = require("../modules/search/search.service");
+      const [peopleRes, postsRes, hashtags] = await Promise.all([
+        type === "all" || type === "people"
+          ? searchService.searchPeople(q, userId, { page, limit })
+          : Promise.resolve({ people: [] }),
+        type !== "people" && type !== "hashtags"
+          ? searchService.searchPosts(q, userId, { page, limit, type, sort })
+          : Promise.resolve({ posts: [], hasMore: false }),
+        type === "all" || type === "hashtags"
+          ? searchService.searchHashtags(q, { limit: 10 })
+          : Promise.resolve([]),
+      ]);
+      return res.json({
+        success: true,
+        query: q,
+        people: peopleRes.people || [],
+        posts: postsRes.posts || [],
+        hashtags,
+        hasMore: Boolean(postsRes.hasMore || peopleRes.hasMore),
+      });
+    }
     const posts = store.getFeed("for-you", q, userId);
     const people = await searchRegisteredUsers(q, userId);
-    res.json({ success: true, query: q, posts, people });
+    res.json({ success: true, query: q, posts, people, hashtags: [] });
   } catch (err) {
     next(err);
   }

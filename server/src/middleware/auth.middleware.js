@@ -46,7 +46,7 @@ const authenticate = async (req, res, next) => {
           _id: decoded.sub,
           isActive: true,
           emailVerified: true,
-        }).select("_id username email fullName avatar bio emailVerified"),
+        }).select("_id username email fullName avatar bio emailVerified role adminRoles isSuspended"),
       ]);
 
       if (session && user) {
@@ -60,6 +60,9 @@ const authenticate = async (req, res, next) => {
           avatar: user.avatar || "/default-avatar.svg",
           bio: user.bio || "",
           emailVerified: user.emailVerified,
+          role: user.role,
+          adminRoles: user.adminRoles || [],
+          isSuspended: user.isSuspended || false,
           sessionId: session._id.toString(),
         };
         store.initializeUser(req.user);
@@ -107,7 +110,7 @@ const optionalAuthenticate = async (req, res, next) => {
       if (mongoose.connection.readyState === 1 && mongoose.isValidObjectId(decoded.sub)) {
         try {
           const user = await User.findOne({ _id: decoded.sub, isActive: true }).select(
-            "_id username email fullName avatar bio emailVerified"
+            "_id username email fullName avatar bio emailVerified role adminRoles isSuspended"
           );
           if (user) {
             req.user = {
@@ -120,6 +123,9 @@ const optionalAuthenticate = async (req, res, next) => {
               avatar: user.avatar || "/default-avatar.svg",
               bio: user.bio || "",
               emailVerified: user.emailVerified,
+              role: user.role,
+              adminRoles: user.adminRoles || [],
+              isSuspended: user.isSuspended || false,
               sessionId: decoded.sessionId,
             };
             return next();

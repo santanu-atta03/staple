@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Search,
   SlidersHorizontal,
@@ -10,6 +10,7 @@ import {
   Disc3,
   Check,
   Users,
+  UserPlus,
   Utensils,
   Aperture,
   Armchair,
@@ -21,22 +22,31 @@ import {
   X,
   Loader2,
   Sparkles,
+  Hash,
+  Clock,
+  Trash2,
 } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
 import {
-  fetchExploreFeed,
+  fetchExploreFeedPage,
   fetchExploreSidebar,
+  fetchSearchSuggestions,
+  saveSearchHistory,
+  deleteSearchHistoryItem,
+  clearSearchHistory,
   toggleExplorePostLike,
   toggleExplorePostBookmark,
   addExplorePostComment,
   toggleFollowCreator,
   toggleJoinCommunity,
 } from "./explore.api";
-import { searchPeople, sendFriendRequestApi } from "../Home/home.api";
+import { searchPeople } from "../Home/home.api";
+import { toggleFollowUser } from "../users/profile.api";
 import { audioEngine } from "./audioPlayer";
 import ExplorePostModal from "./ExplorePostModal";
 import ExploreFilterModal from "./ExploreFilterModal";
+import DiscoverPeopleModal from "../../components/DiscoverPeopleModal";
 
 const categories = [
   { id: "for-you", label: "For You" },
@@ -52,22 +62,29 @@ const categories = [
 export default function ExplorePage() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [activeCategory, setActiveCategory] = useState("for-you");
   const [activeView, setActiveView] = useState("all"); // 'all' | 'photos' | 'reels'
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [sortBy, setSortBy] = useState("trending");
   const [verifiedOnly, setVerifiedOnly] = useState(false);
 
-  // People search state
+  // People, hashtags & search history state
   const [matchingPeople, setMatchingPeople] = useState([]);
+  const [matchingHashtags, setMatchingHashtags] = useState([]);
+  const [searchHistory, setSearchHistory] = useState([]);
   const [isSearchingPeople, setIsSearchingPeople] = useState(false);
   const [isSearchFocused, setIsSearchFocused] = useState(false);
 
   // Dynamic Feed & Sidebar states from Database
   const [items, setItems] = useState([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [audioTrends, setAudioTrends] = useState([]);
   const [creators, setCreators] = useState([]);
   const [communities, setCommunities] = useState([]);
+  const [trendingHashtags, setTrendingHashtags] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
 
   // Audio Playback
@@ -79,40 +96,56 @@ export default function ExplorePage() {
   // Modals
   const [selectedPost, setSelectedPost] = useState(null);
   const [showFilterModal, setShowFilterModal] = useState(false);
+  const [showDiscoverModal, setShowDiscoverModal] = useState(false);
 
   // Toast alert
   const [toastMessage, setToastMessage] = useState(null);
 
   const isInitialMount = useRef(true);
+  const searchAbortRef = useRef(null);
 
   const showToast = (msg) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 2600);
   };
 
+  useEffect(() => {
+    const paramQ = searchParams.get("q") || "";
+    if (paramQ !== searchQuery) {
+      setSearchQuery(paramQ);
+    }
+  }, [searchParams]);
+
   // Load Explore Feed from Backend DB
-  const loadExploreData = async (showLoader = false) => {
-    if (showLoader || items.length === 0) {
+  const loadExploreData = async (showLoader = false, { targetPage = 1, append = false } = {}) => {
+    if (append) {
+      setIsLoadingMore(true);
+    } else if (showLoader || items.length === 0) {
       setIsLoading(true);
     }
     try {
-      const feedItems = await fetchExploreFeed({
+      const res = await fetchExploreFeedPage({
         category: activeCategory,
         view: activeView,
         q: searchQuery,
         sort: sortBy,
+        page: targetPage,
+        limit: 24,
       });
 
-      let filtered = feedItems || [];
+      let filtered = res.items || [];
       if (verifiedOnly) {
         filtered = filtered.filter((item) => item.authorId?.isVerified);
       }
-      setItems(filtered);
+      setItems((prev) => (append ? [...prev, ...filtered] : filtered));
+      setHasMore(Boolean(res.hasMore));
+      setPage(res.page || targetPage);
     } catch (err) {
       console.error("Explore feed load error:", err);
-      setItems([]);
+      if (!append) setItems([]);
     } finally {
       setIsLoading(false);
+      setIsLoadingMore(false);
     }
   };
 
@@ -124,6 +157,7 @@ export default function ExplorePage() {
         setAudioTrends(sidebar.audioTrends || []);
         setCreators(sidebar.creators || []);
         setCommunities(sidebar.communities || []);
+        setTrendingHashtags(sidebar.trendingHashtags || []);
       }
     } catch (err) {
       console.warn("Explore sidebar error:", err);
@@ -141,48 +175,79 @@ export default function ExplorePage() {
     };
   }, []);
 
-  // Debounced search (skips first render to avoid flicker)
+  // Debounced search + suggestions + AbortController cancellation
   useEffect(() => {
     if (isInitialMount.current) {
       isInitialMount.current = false;
+      fetchSearchSuggestions("")
+        .then((res) => setSearchHistory(res.history || []))
+        .catch(() => {});
       return;
     }
+
     const timer = setTimeout(async () => {
-      loadExploreData(false);
-      if (searchQuery.trim().length > 0) {
-        setIsSearchingPeople(true);
-        try {
-          const results = await searchPeople(searchQuery.trim());
-          setMatchingPeople(results);
-        } catch (err) {
-          console.warn("Failed to search people on explore:", err);
+      loadExploreData(false, { targetPage: 1, append: false });
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
+      setIsSearchingPeople(true);
+      try {
+        const res = await fetchSearchSuggestions(searchQuery.trim(), controller.signal);
+        setMatchingPeople(res.people || []);
+        setMatchingHashtags(res.hashtags || []);
+        setSearchHistory(res.history || []);
+      } catch (err) {
+        if (err?.name !== "CanceledError" && err?.name !== "AbortError") {
+          console.warn("Failed to search on explore:", err);
           setMatchingPeople([]);
-        } finally {
-          setIsSearchingPeople(false);
         }
-      } else {
-        setMatchingPeople([]);
+      } finally {
+        setIsSearchingPeople(false);
       }
     }, 280);
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const handleSendFriendRequest = async (person, e) => {
+  const handleSelectSearchTerm = async (term, type = "all", targetUsername = "") => {
+    setSearchQuery(term);
+    setSearchParams(term ? { q: term } : {});
+    setIsSearchFocused(false);
+    if (term.trim()) {
+      try {
+        await saveSearchHistory({ query: term.trim(), type, targetUsername });
+      } catch {}
+    }
+  };
+
+  const handleToggleFollow = async (person, e) => {
     e.stopPropagation();
     try {
-      const res = await sendFriendRequestApi(person.id);
-      const newStatus = res.status || "added";
+      const res = await toggleFollowUser(person.username);
+      const isFollowing = Boolean(res.isFollowing);
+      const isRequested = Boolean(res.isRequested);
       setMatchingPeople((prev) =>
-        prev.map((p) => (p.id === person.id ? { ...p, friendStatus: newStatus } : p))
+        prev.map((p) =>
+          p.username === person.username
+            ? {
+                ...p,
+                isFollowing,
+                isRequested,
+                followStatus: isFollowing ? "following" : isRequested ? "requested" : "follow",
+              }
+            : p
+        )
       );
       showToast(
-        newStatus === "added"
-          ? `Friend request sent to @${person.username}!`
-          : `Friend request cancelled`
+        isFollowing
+          ? `Following @${person.username}`
+          : isRequested
+          ? `Follow request sent to @${person.username}`
+          : `Unfollowed @${person.username}`
       );
     } catch (err) {
-      console.error("Failed to send friend request:", err);
-      showToast("Could not send friend request");
+      console.error("Failed to toggle follow:", err);
+      showToast("Could not update follow status");
     }
   };
 
@@ -305,7 +370,7 @@ export default function ExplorePage() {
   };
 
   // Handler: Toggle Creator Follow
-  const handleToggleFollow = async (creatorId) => {
+  const handleToggleCreatorFollow = async (creatorId) => {
     try {
       const res = await toggleFollowCreator(creatorId);
       setCreators((prev) =>
@@ -568,6 +633,15 @@ export default function ExplorePage() {
                 </kbd>
                 <button
                   type="button"
+                  onClick={() => setShowDiscoverModal(true)}
+                  aria-label="Discover people"
+                  title="Discover People"
+                  className="rounded-full p-1 text-[#71717a] hover:bg-[#f0eee9] hover:text-black transition"
+                >
+                  <UserPlus className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowFilterModal(true)}
                   aria-label="Filter"
                   className="rounded-full p-1 text-[#71717a] hover:bg-[#f0eee9] hover:text-black transition"
@@ -577,69 +651,157 @@ export default function ExplorePage() {
               </div>
             </div>
 
-            {/* People search results dropdown on Explore */}
-            {searchQuery.trim().length > 0 && isSearchFocused && (
-              <div className="absolute top-12 inset-x-0 z-40 max-h-80 overflow-y-auto rounded-2xl border border-[#ece8de] bg-white p-2 shadow-2xl animate-fade-in no-scrollbar">
-                <div className="px-3 py-1.5 text-[11px] font-semibold tracking-wider text-neutral-400 uppercase">
-                  Matching People & Creators
-                </div>
-                {isSearchingPeople ? (
-                  <div className="flex items-center justify-center p-4 text-xs text-neutral-400">
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                    Searching people...
-                  </div>
-                ) : matchingPeople.length > 0 ? (
-                  <div className="space-y-1">
-                    {matchingPeople.map((person) => (
-                      <div
-                        key={person.id}
-                        onMouseDown={() => navigate(`/profile/${person.username}`)}
-                        className="flex items-center justify-between gap-3 p-2 rounded-xl hover:bg-[#faf9f5] cursor-pointer transition"
+            {/* Search Suggestions, History, Hashtags & People Dropdown */}
+            {isSearchFocused && (searchQuery.trim().length > 0 || searchHistory.length > 0) && (
+              <div className="absolute top-12 inset-x-0 z-40 max-h-96 overflow-y-auto rounded-2xl border border-[#ece8de] bg-white p-2 shadow-2xl animate-fade-in no-scrollbar space-y-2">
+                {searchQuery.trim().length === 0 && searchHistory.length > 0 && (
+                  <div>
+                    <div className="flex items-center justify-between px-3 py-1.5">
+                      <span className="text-[11px] font-semibold tracking-wider text-neutral-400 uppercase">
+                        Recent Searches
+                      </span>
+                      <button
+                        type="button"
+                        onMouseDown={async (e) => {
+                          e.preventDefault();
+                          await clearSearchHistory().catch(() => {});
+                          setSearchHistory([]);
+                        }}
+                        className="text-[11px] font-semibold text-[#1863dc] hover:underline"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <img
-                            src={person.avatar}
-                            alt={person.name}
-                            onError={(e) => {
-                              e.target.src = "/default-avatar.svg";
-                            }}
-                            className="h-8 w-8 rounded-full object-cover shrink-0 ring-1 ring-black/5"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-[13px] font-semibold text-neutral-900 truncate">
-                              {person.name}
-                            </p>
-                            <p className="text-[11.5px] text-neutral-500 truncate">
-                              @{person.username}
-                            </p>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onMouseDown={(e) => handleSendFriendRequest(person, e)}
-                          className={`rounded-full px-3 py-1 text-xs font-semibold shrink-0 transition active:scale-95 ${
-                            person.friendStatus === "friends"
-                              ? "bg-[#b8ede0] text-[#00201b]"
-                              : person.friendStatus === "added"
-                              ? "bg-[#b8ede0] text-[#00201b]"
-                              : "bg-[#f0eee9] text-[#1b1c19] hover:bg-black hover:text-white"
-                          }`}
+                        Clear all
+                      </button>
+                    </div>
+                    <div className="space-y-0.5">
+                      {searchHistory.map((item) => (
+                        <div
+                          key={item.id}
+                          onMouseDown={() => handleSelectSearchTerm(item.query, item.type)}
+                          className="flex items-center justify-between rounded-xl px-3 py-1.5 hover:bg-[#faf9f5] cursor-pointer"
                         >
-                          {person.friendStatus === "friends"
-                            ? "Friends"
-                            : person.friendStatus === "added"
-                            ? "Requested"
-                            : "Add Friend"}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="p-3 text-center text-xs text-neutral-500">
-                    No people found matching "{searchQuery}"
+                          <div className="flex items-center gap-2 text-[12.5px] text-[#18181b]">
+                            <Clock className="h-3.5 w-3.5 text-[#71717a]" />
+                            <span>{item.query}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onMouseDown={async (e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              await deleteSearchHistoryItem(item.id).catch(() => {});
+                              setSearchHistory((prev) => prev.filter((h) => h.id !== item.id));
+                            }}
+                            className="p-1 text-neutral-400 hover:text-rose-600"
+                            aria-label="Remove search item"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
+
+                {searchQuery.trim().length > 0 && (
+                  <>
+                    <div className="px-3 py-1 text-[11px] font-semibold tracking-wider text-neutral-400 uppercase">
+                      People & Creators
+                    </div>
+                    {isSearchingPeople ? (
+                      <div className="flex items-center justify-center p-4 text-xs text-neutral-400">
+                        <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                        Searching...
+                      </div>
+                    ) : matchingPeople.length > 0 ? (
+                      <div className="space-y-1">
+                        {matchingPeople.map((person) => (
+                          <div
+                            key={person.id}
+                            onMouseDown={() => {
+                              saveSearchHistory({ query: person.username, type: "people", targetUsername: person.username }).catch(() => {});
+                              navigate(`/u/${encodeURIComponent(person.username)}`);
+                            }}
+                            className="flex items-center justify-between gap-3 p-2 rounded-xl hover:bg-[#faf9f5] cursor-pointer transition"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <img
+                                src={person.avatar}
+                                alt={person.name}
+                                onError={(e) => {
+                                  e.target.src = "/default-avatar.svg";
+                                }}
+                                className="h-8 w-8 rounded-full object-cover shrink-0 ring-1 ring-black/5"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-[13px] font-semibold text-neutral-900 truncate">
+                                  {person.name}
+                                </p>
+                                <p className="text-[11.5px] text-neutral-500 truncate">
+                                  @{person.username}
+                                </p>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onMouseDown={(e) => handleToggleFollow(person, e)}
+                              className={`rounded-full px-3 py-1 text-xs font-semibold shrink-0 transition active:scale-95 ${
+                                person.isFollowing || person.isRequested
+                                  ? "bg-[#edeae3] text-[#18181b]"
+                                  : "bg-[#1863dc] text-white hover:bg-blue-600"
+                              }`}
+                            >
+                              {person.isFollowing ? "Following" : person.isRequested ? "Requested" : "Follow"}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-2 text-center text-xs text-neutral-500">
+                        No people found matching "{searchQuery}"
+                      </div>
+                    )}
+
+                    {matchingHashtags.length > 0 && (
+                      <div>
+                        <div className="px-3 py-1 text-[11px] font-semibold tracking-wider text-neutral-400 uppercase">
+                          Hashtags
+                        </div>
+                        <div className="space-y-0.5">
+                          {matchingHashtags.map((ht) => (
+                            <div
+                              key={ht.tag}
+                              onMouseDown={() => handleSelectSearchTerm(ht.hashtag, "hashtag")}
+                              className="flex items-center justify-between rounded-xl px-3 py-1.5 hover:bg-[#faf9f5] cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 text-[12.5px] font-medium text-[#1863dc]">
+                                <Hash className="h-3.5 w-3.5" />
+                                <span>{ht.hashtag}</span>
+                              </div>
+                              <span className="text-[11px] text-[#71717a]">{ht.postsCount} posts</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {trendingHashtags.length > 0 && (
+              <div className="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <span className="text-[11px] font-semibold text-[#71717a] shrink-0">Trending:</span>
+                {trendingHashtags.slice(0, 6).map((ht) => (
+                  <button
+                    key={ht.tag}
+                    type="button"
+                    onClick={() => handleSelectSearchTerm(ht.hashtag, "hashtag")}
+                    className="rounded-full bg-[#f4f2ea] px-2.5 py-0.5 text-[11.5px] font-medium text-[#1863dc] hover:bg-[#eae6da] shrink-0 transition"
+                  >
+                    {ht.hashtag}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -867,7 +1029,7 @@ export default function ExplorePage() {
 
                   <button
                     type="button"
-                    onClick={() => handleToggleFollow(creator.id)}
+                    onClick={() => handleToggleCreatorFollow(creator.id)}
                     className={`rounded-full px-4 py-1 text-[11.5px] font-semibold transition active:scale-95 ${
                       creator.isFollowing
                         ? "bg-[#edeae3] text-[#18181b]"
@@ -961,6 +1123,12 @@ export default function ExplorePage() {
         verifiedOnly={verifiedOnly}
         setVerifiedOnly={setVerifiedOnly}
         onApply={() => loadExploreData(true)}
+      />
+
+      {/* DISCOVER PEOPLE MODAL */}
+      <DiscoverPeopleModal
+        isOpen={showDiscoverModal}
+        onClose={() => setShowDiscoverModal(false)}
       />
     </div>
   );

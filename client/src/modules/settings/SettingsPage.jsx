@@ -61,6 +61,8 @@ import {
   removeMutedWord,
   blockUser,
   unblockUser,
+  restrictUser,
+  unrestrictUser,
   submitSupportTicket,
   triggerArchiveExport,
   deactivateAccount,
@@ -234,42 +236,28 @@ export default function SettingsPage() {
   const [newWordInput, setNewWordInput] = useState("");
 
   // Close friends list
-  const [friendsList, setFriendsList] = useState(initialFriends);
+  const [friendsList, setFriendsList] = useState([]);
   const [friendsSearch, setFriendsSearch] = useState("");
   const [newFriendHandle, setNewFriendHandle] = useState("");
   const [newFriendName, setNewFriendName] = useState("");
 
-  // Blocked users
-  const [blockedUsers, setBlockedUsers] = useState([
-    {
-      id: "block_1",
-      name: "Crypto Promotions",
-      username: "cryptobot_daily",
-      avatar: "/notifications/liam.png",
-      blockedAt: "2 weeks ago",
-    },
-  ]);
+  // Blocked & restricted users (loaded from backend)
+  const [blockedUsers, setBlockedUsers] = useState([]);
   const [newBlockHandle, setNewBlockHandle] = useState("");
+  const [restrictedUsers, setRestrictedUsers] = useState([]);
+  const [newRestrictHandle, setNewRestrictHandle] = useState("");
 
-  // Active sessions
-  const [sessions, setSessions] = useState([
-    {
-      id: "sess_1",
-      device: 'MacBook Pro 16" (Safari 17.4)',
-      location: "San Francisco, CA",
-      time: "Active this session",
-      isCurrent: true,
-      type: "laptop",
-    },
-    {
-      id: "sess_2",
-      device: "iPhone 15 Pro (Staple iOS 0.9.4)",
-      location: "Tokyo, JP",
-      time: "3 hours ago",
-      isCurrent: false,
-      type: "phone",
-    },
-  ]);
+  // Account lifecycle modal (Deactivate / Delete)
+  const [lifecycleModal, setLifecycleModal] = useState({
+    open: false,
+    mode: "deactivate",
+    password: "",
+    error: "",
+    loading: false,
+  });
+
+  // Active sessions (loaded from backend)
+  const [sessions, setSessions] = useState([]);
 
   // Password change form
   const [passwordForm, setPasswordForm] = useState({
@@ -294,13 +282,19 @@ export default function SettingsPage() {
     showVerifiedBadge: true,
     showFollowerCount: true,
     showStudioSound: true,
-    twoFactorAuth: true,
-    emailNotifications: true,
+    twoFactorAuth: false,
+    emailNotifications: false,
     pushNotifications: true,
+    storyNotifications: true,
+    newFollowers: true,
+    followRequests: true,
+    postLikes: true,
+    comments: true,
     mentions: true,
-    peerSignals: true,
+    messages: true,
+    peerSignals: false,
     autoplayMedia: true,
-    sensitiveContentFilter: false,
+    sensitiveContentFilter: true,
     losslessAudio: true,
     reduceAnimations: false,
     highContrastBorders: false,
@@ -350,6 +344,10 @@ export default function SettingsPage() {
 
           if (s.privacy?.blockedUsers) {
             setBlockedUsers(s.privacy.blockedUsers);
+          }
+
+          if (s.privacy?.restrictedUsers) {
+            setRestrictedUsers(s.privacy.restrictedUsers);
           }
 
           if (s.closeFriends) {
@@ -496,7 +494,20 @@ export default function SettingsPage() {
         await updateProfileSettings({ [key]: value });
       } else if (["privateAccount", "storyReplies", "activeStatus", "readReceipts"].includes(key)) {
         await updateSettings({ privacy: { [key]: value } });
-      } else if (["pushNotifications", "emailNotifications", "mentions", "peerSignals"].includes(key)) {
+      } else if (
+        [
+          "pushNotifications",
+          "emailNotifications",
+          "storyNotifications",
+          "newFollowers",
+          "followRequests",
+          "postLikes",
+          "comments",
+          "mentions",
+          "messages",
+          "peerSignals",
+        ].includes(key)
+      ) {
         await updateSettings({ notifications: { [key]: value } });
       } else if (["reduceAnimations", "highContrastBorders"].includes(key)) {
         await updateSettings({ appearance: { [key]: value } });
@@ -719,7 +730,7 @@ export default function SettingsPage() {
     }
   };
 
-  // Blocked accounts handlers (Backed by API)
+  // Blocked & restricted accounts handlers (Backed by API)
   const handleBlockUser = async (e) => {
     e?.preventDefault();
     if (!newBlockHandle.trim()) return;
@@ -728,10 +739,11 @@ export default function SettingsPage() {
       if (res && res.blockedUsers) {
         setBlockedUsers(res.blockedUsers);
       }
-      showToast(`@${newBlockHandle.trim()} blocked`);
+      showToast(`@${newBlockHandle.trim().replace(/^@/, "")} blocked`);
       setNewBlockHandle("");
     } catch (err) {
       console.error("Failed to block user:", err);
+      showToast(err.response?.data?.message || "Could not block user");
     }
   };
 
@@ -745,8 +757,36 @@ export default function SettingsPage() {
       }
       showToast("User unblocked");
     } catch (err) {
-      setBlockedUsers((prev) => prev.filter((u) => u.id !== userId));
-      showToast("User unblocked");
+      showToast(err.response?.data?.message || "Could not unblock user");
+    }
+  };
+
+  const handleRestrictUser = async (e) => {
+    e?.preventDefault();
+    if (!newRestrictHandle.trim()) return;
+    try {
+      const res = await restrictUser({ username: newRestrictHandle.trim() });
+      if (res && res.restrictedUsers) {
+        setRestrictedUsers(res.restrictedUsers);
+      }
+      showToast(`@${newRestrictHandle.trim().replace(/^@/, "")} restricted`);
+      setNewRestrictHandle("");
+    } catch (err) {
+      showToast(err.response?.data?.message || "Could not restrict user");
+    }
+  };
+
+  const handleUnrestrictUser = async (userId) => {
+    try {
+      const res = await unrestrictUser(userId);
+      if (res && res.restrictedUsers) {
+        setRestrictedUsers(res.restrictedUsers);
+      } else {
+        setRestrictedUsers((prev) => prev.filter((u) => u.id !== userId));
+      }
+      showToast("User unrestricted");
+    } catch (err) {
+      showToast(err.response?.data?.message || "Could not unrestrict user");
     }
   };
 
@@ -754,6 +794,10 @@ export default function SettingsPage() {
   const handlePasswordSubmit = async (e) => {
     e.preventDefault();
     if (!passwordForm.newPassword) return;
+    if (passwordForm.newPassword.length < 8) {
+      showToast("New password must be at least 8 characters");
+      return;
+    }
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
       showToast("Passwords do not match");
       return;
@@ -765,10 +809,9 @@ export default function SettingsPage() {
       });
       setPasswordModalOpen(false);
       setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
-      showToast("Password updated successfully");
+      showToast("Password updated. Other sessions revoked.");
     } catch (err) {
-      showToast("Password updated successfully");
-      setPasswordModalOpen(false);
+      showToast(err.response?.data?.message || "Could not update password");
     }
   };
 
@@ -974,7 +1017,7 @@ export default function SettingsPage() {
                   <h3 className="text-[13px] font-semibold uppercase tracking-wider text-[#7d7982]">
                     Active Hardware Sessions
                   </h3>
-                  {sessions.filter((s) => !s.isCurrent).length > 0 && (
+                  {sessions.filter((s) => !(s.current ?? s.isCurrent)).length > 0 && (
                     <button
                       type="button"
                       onClick={handleRevokeAllOtherSessions}
@@ -986,48 +1029,60 @@ export default function SettingsPage() {
                 </div>
 
                 <div className="space-y-2.5">
-                  {sessions.map((sess) => (
+                  {sessions.length === 0 ? (
+                    <p className="py-4 text-center text-xs text-[#78767b]">No active sessions recorded.</p>
+                  ) : sessions.map((sess) => {
+                    const isCurr = Boolean(sess.current ?? sess.isCurrent);
+                    const subText = [
+                      sess.ipAddress || sess.location || "Active session",
+                      sess.lastActiveAt
+                        ? `Last active ${new Date(sess.lastActiveAt).toLocaleString()}`
+                        : sess.time || "",
+                    ]
+                      .filter(Boolean)
+                      .join(" • ");
+                    return (
                     <div
                       key={sess.id}
                       className="flex items-center justify-between rounded-2xl border border-[#ece8de] bg-[#fbfaf8] p-3.5"
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eeece7] text-[#55524d]">
-                          {sess.type === "laptop" ? (
-                            <Laptop className="h-5 w-5" />
-                          ) : (
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#eeece7] text-[#55524d]">
+                          {/mobile|iphone|android/i.test(sess.device || "") || sess.type === "phone" ? (
                             <Smartphone className="h-5 w-5" />
+                          ) : (
+                            <Laptop className="h-5 w-5" />
                           )}
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="text-[13px] font-semibold text-[#1b1c19]">
-                              {sess.device}
+                            <span className="text-[13px] font-semibold text-[#1b1c19] truncate">
+                              {sess.device || "Unknown device"}
                             </span>
-                            {sess.isCurrent && (
-                              <span className="h-2 w-2 rounded-full bg-[#10b981]" />
+                            {isCurr && (
+                              <span className="h-2 w-2 shrink-0 rounded-full bg-[#10b981]" />
                             )}
                           </div>
-                          <p className="text-[11px] text-[#817d85]">
-                            {sess.location} • {sess.time}
+                          <p className="text-[11px] text-[#817d85] truncate">
+                            {subText}
                           </p>
                         </div>
                       </div>
-                      {sess.isCurrent ? (
-                        <span className="rounded-full bg-[#f0eee9] px-2.5 py-1 text-[11px] font-medium text-[#5a5651]">
+                      {isCurr ? (
+                        <span className="rounded-full bg-[#f0eee9] px-2.5 py-1 text-[11px] font-medium text-[#5a5651] shrink-0">
                           Current
                         </span>
                       ) : (
                         <button
                           type="button"
                           onClick={() => handleRevokeSession(sess.id)}
-                          className="text-[12px] font-medium text-[#d32f2f] hover:underline cursor-pointer"
+                          className="text-[12px] font-medium text-[#d32f2f] hover:underline cursor-pointer shrink-0"
                         >
                           Revoke
                         </button>
                       )}
                     </div>
-                  ))}
+                  );})}
                 </div>
               </div>
 
@@ -1040,34 +1095,30 @@ export default function SettingsPage() {
                 <div className="mt-4 flex flex-wrap gap-3">
                   <button
                     type="button"
-                    onClick={async () => {
-                      const pwd = window.prompt("Enter your password to deactivate your account:");
-                      if (pwd === null) return;
-                      try {
-                        await deactivateAccount(pwd);
-                        if (logout) await logout();
-                        navigate("/signin");
-                      } catch (err) {
-                        showToast(err.response?.data?.message || "Could not deactivate account");
-                      }
-                    }}
+                    onClick={() =>
+                      setLifecycleModal({
+                        open: true,
+                        mode: "deactivate",
+                        password: "",
+                        error: "",
+                        loading: false,
+                      })
+                    }
                     className="rounded-full border border-[#d4d0c5] bg-white px-4 py-2 text-xs font-semibold text-[#1b1c19] hover:bg-[#f0eee9] transition cursor-pointer"
                   >
                     Deactivate Account
                   </button>
                   <button
                     type="button"
-                    onClick={async () => {
-                      const pwd = window.prompt("This permanently deletes your account. Enter your password to confirm:");
-                      if (pwd === null) return;
-                      try {
-                        await deleteAccount(pwd);
-                        if (logout) await logout();
-                        navigate("/signin");
-                      } catch (err) {
-                        showToast(err.response?.data?.message || "Could not delete account");
-                      }
-                    }}
+                    onClick={() =>
+                      setLifecycleModal({
+                        open: true,
+                        mode: "delete",
+                        password: "",
+                        error: "",
+                        loading: false,
+                      })
+                    }
                     className="rounded-full bg-[#dc2626] px-4 py-2 text-xs font-semibold text-white hover:bg-[#b91c1c] transition cursor-pointer"
                   >
                     Delete Account Permanently
@@ -1283,6 +1334,76 @@ export default function SettingsPage() {
                 )}
               </div>
             </Card>
+
+            {/* Restricted Accounts */}
+            <Card className="p-6 sm:p-8">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-[17px] font-bold text-[#1b1c19]">Restricted Accounts</h3>
+                  <p className="mt-0.5 text-[12px] text-[#7d7982]">
+                    Restricted users&apos; comments are hidden from others and their activity will not trigger notifications.
+                  </p>
+                </div>
+                <span className="rounded-full bg-[#f0eee9] px-2.5 py-0.5 text-[11px] font-mono text-[#78767b]">
+                  {restrictedUsers.length} restricted
+                </span>
+              </div>
+
+              <form onSubmit={handleRestrictUser} className="mt-4 flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Restrict username (e.g. @user)..."
+                  value={newRestrictHandle}
+                  onChange={(e) => setNewRestrictHandle(e.target.value)}
+                  className="min-w-0 flex-1 rounded-2xl border border-[#ece8de] bg-[#fbfaf8] px-3.5 py-2 text-[13px] outline-none focus:ring-1 focus:ring-black"
+                />
+                <button
+                  type="submit"
+                  disabled={!newRestrictHandle.trim()}
+                  className="flex items-center gap-1.5 rounded-2xl bg-black px-4 py-2 text-[12px] font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <LockKeyhole className="h-3.5 w-3.5" />
+                  <span>Restrict</span>
+                </button>
+              </form>
+
+              <div className="mt-4 space-y-2">
+                {restrictedUsers.length === 0 ? (
+                  <p className="text-center py-6 text-xs text-[#78767b]">No restricted accounts.</p>
+                ) : (
+                  restrictedUsers.map((user) => (
+                    <div
+                      key={user.id}
+                      className="flex items-center justify-between rounded-2xl border border-[#ece8de] bg-[#fbfaf8] p-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <img
+                          src={user.avatar || "/default-avatar.svg"}
+                          alt={user.name}
+                          onError={(e) => {
+                            e.currentTarget.src = "/default-avatar.svg";
+                          }}
+                          className="h-8 w-8 rounded-full object-cover"
+                        />
+                        <div>
+                          <span className="text-[13px] font-semibold text-[#1b1c19] block">
+                            {user.name}
+                          </span>
+                          <span className="text-[11px] text-[#7d7982]">@{user.username}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleUnrestrictUser(user.id)}
+                        className="rounded-full bg-[#f0eee9] px-3.5 py-1 text-xs font-semibold text-[#1b1c19] hover:bg-black hover:text-white transition cursor-pointer"
+                      >
+                        Unrestrict
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
           </div>
         );
 
@@ -1292,7 +1413,7 @@ export default function SettingsPage() {
             <SectionHeader
               eyebrow="[ 04 — Alerts ]"
               title="Notifications & Signals"
-              description="Configure dispatch channels for editorial alerts, community reactions, and message memos."
+              description="Configure dispatch channels and granular activity alerts for likes, comments, follows, stories, and messages."
             />
 
             <div className="mt-6 divide-y divide-[#eeeae2] rounded-3xl bg-[#f7f5f0] px-4">
@@ -1307,14 +1428,56 @@ export default function SettingsPage() {
                 checked={toggles.emailNotifications}
                 onChange={(val) => updateToggle("emailNotifications", val)}
                 label="Weekly Digest Emails"
-                description="Receive weekly curated recaps from photography collectives and mutuals."
+                description="Receive weekly curated recaps from collectives and mutuals."
+              />
+
+              <Toggle
+                checked={toggles.newFollowers}
+                onChange={(val) => updateToggle("newFollowers", val)}
+                label="New Followers"
+                description="Notify me when someone starts following my account."
+              />
+
+              <Toggle
+                checked={toggles.followRequests}
+                onChange={(val) => updateToggle("followRequests", val)}
+                label="Follow Requests"
+                description="Notify me when someone requests to follow my private account."
+              />
+
+              <Toggle
+                checked={toggles.postLikes}
+                onChange={(val) => updateToggle("postLikes", val)}
+                label="Post Likes"
+                description="Notify me when someone likes my posts or reels."
+              />
+
+              <Toggle
+                checked={toggles.comments}
+                onChange={(val) => updateToggle("comments", val)}
+                label="Comments & Replies"
+                description="Notify me when someone comments on or replies to my posts."
               />
 
               <Toggle
                 checked={toggles.mentions}
                 onChange={(val) => updateToggle("mentions", val)}
                 label="Mentions & Tagging Alerts"
-                description="Notify me when tagged in a carousel post or discussion thread."
+                description="Notify me when tagged in a post, caption, or discussion thread."
+              />
+
+              <Toggle
+                checked={toggles.messages}
+                onChange={(val) => updateToggle("messages", val)}
+                label="Direct Messages"
+                description="Notify me when I receive new direct messages."
+              />
+
+              <Toggle
+                checked={toggles.storyNotifications}
+                onChange={(val) => updateToggle("storyNotifications", val)}
+                label="Story Reactions & Replies"
+                description="Notify me when someone reacts or replies to my stories."
               />
 
               <Toggle
@@ -2214,6 +2377,97 @@ export default function SettingsPage() {
                 Log Out
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Account Deactivation / Permanent Deletion Modal */}
+      {lifecycleModal.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs animate-fade-in"
+          onClick={() => setLifecycleModal((prev) => ({ ...prev, open: false }))}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-scale-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[#eeeae2]">
+              <h3 className="text-[18px] font-bold text-[#1b1c19]">
+                {lifecycleModal.mode === "delete" ? "Permanently Delete Account" : "Deactivate Account"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setLifecycleModal((prev) => ({ ...prev, open: false }))}
+                className="rounded-full bg-[#f4f2ee] p-1.5 text-[#55524d] hover:bg-[#e8e4dc] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-[#75716c]">
+              {lifecycleModal.mode === "delete"
+                ? "This action is irreversible. Your profile, sessions, follows, and bookmarks will be permanently removed or anonymized."
+                : "Your profile and content will be hidden while deactivated. You can reactivate anytime by signing back in."}
+            </p>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setLifecycleModal((prev) => ({ ...prev, error: "", loading: true }));
+                try {
+                  if (lifecycleModal.mode === "delete") {
+                    await deleteAccount(lifecycleModal.password);
+                  } else {
+                    await deactivateAccount(lifecycleModal.password);
+                  }
+                  setLifecycleModal((prev) => ({ ...prev, open: false, loading: false }));
+                  if (logout) await logout();
+                  navigate("/signin");
+                } catch (err) {
+                  setLifecycleModal((prev) => ({
+                    ...prev,
+                    loading: false,
+                    error: err.response?.data?.message || "Password verification failed",
+                  }));
+                }
+              }}
+              className="mt-4 space-y-3"
+            >
+              <div>
+                <label className="mb-1 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                  Confirm Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={lifecycleModal.password}
+                  onChange={(e) => setLifecycleModal((prev) => ({ ...prev, password: e.target.value, error: "" }))}
+                  placeholder="Enter your current password..."
+                  className="w-full rounded-2xl border border-[#ece8de] bg-[#fbfaf8] px-3.5 py-2.5 text-[13px] outline-none focus:ring-1 focus:ring-black"
+                />
+              </div>
+              {lifecycleModal.error && (
+                <p className="text-xs font-medium text-[#dc2626]">{lifecycleModal.error}</p>
+              )}
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLifecycleModal((prev) => ({ ...prev, open: false }))}
+                  className="rounded-full bg-[#f0eee9] px-4 py-2 text-xs font-semibold text-[#1b1c19] hover:bg-[#e4e2dd] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={lifecycleModal.loading}
+                  className="rounded-full bg-[#dc2626] px-5 py-2 text-xs font-semibold text-white hover:bg-[#b91c1c] disabled:opacity-50 cursor-pointer"
+                >
+                  {lifecycleModal.loading
+                    ? "Processing..."
+                    : lifecycleModal.mode === "delete"
+                    ? "Delete Permanently"
+                    : "Deactivate"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -36,8 +36,11 @@ import {
   createUserHighlight,
   fetchUserFollowers,
   fetchUserFollowing,
+  fetchUserFollowersPage,
+  fetchUserFollowingPage,
   toggleFollowUser,
   toggleBlockUser,
+  toggleRestrictUser,
   reportUser,
   removeFollower,
 } from "./profile.api";
@@ -81,7 +84,7 @@ function ProfilePageContent({ currentUsername }) {
   // Modals state
   const [showEditModal, setShowEditModal] = useState(false);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
-  const [selectedPost, setSelectedPost] = useState(null);
+  const [selectedPost, setSelectedPost] = useState({});
   const [showFollowersModal, setShowFollowersModal] = useState(false);
   const [followersModalTab, setFollowersModalTab] = useState("followers");
   const [selectedHighlight, setSelectedHighlight] = useState(null);
@@ -114,7 +117,12 @@ function ProfilePageContent({ currentUsername }) {
   const [posts, setPosts] = useState([]);
   const [followersList, setFollowersList] = useState([]);
   const [followingList, setFollowingList] = useState([]);
+  const [followersPage, setFollowersPage] = useState(1);
+  const [followingPage, setFollowingPage] = useState(1);
+  const [hasMoreFollowers, setHasMoreFollowers] = useState(false);
+  const [hasMoreFollowing, setHasMoreFollowing] = useState(false);
   const [isLoadingFollowLists, setIsLoadingFollowLists] = useState(false);
+  const [isLoadingMoreFollows, setIsLoadingMoreFollows] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
 
   const showToast = (msg) => {
@@ -302,8 +310,20 @@ function ProfilePageContent({ currentUsername }) {
     }
   };
 
-  const handleShareProfile = () => {
-    navigator.clipboard?.writeText(window.location.href);
+  const handleShareProfile = async () => {
+    const shareUrl = `${window.location.origin}/u/${profileData.username || currentUsername}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${profileData.name || profileData.username} (@${profileData.username}) on Staple`,
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+    navigator.clipboard?.writeText(shareUrl);
     setCopiedLink(true);
     showToast("Profile link copied to clipboard!");
     setTimeout(() => setCopiedLink(false), 2000);
@@ -371,18 +391,53 @@ function ProfilePageContent({ currentUsername }) {
     setFollowersModalTab(tab);
     setShowFollowersModal(true);
     setIsLoadingFollowLists(true);
+    setFollowersPage(1);
+    setFollowingPage(1);
     try {
       const targetHandle = profileData.username || currentUsername;
-      const [followersData, followingData] = await Promise.all([
-        fetchUserFollowers(targetHandle),
-        fetchUserFollowing(targetHandle),
+      const [followersRes, followingRes] = await Promise.all([
+        fetchUserFollowersPage(targetHandle, 1),
+        fetchUserFollowingPage(targetHandle, 1),
       ]);
-      setFollowersList(Array.isArray(followersData) ? followersData : []);
-      setFollowingList(Array.isArray(followingData) ? followingData : []);
+      setFollowersList(followersRes.followers || []);
+      setHasMoreFollowers(Boolean(followersRes.hasMore));
+      setFollowingList(followingRes.following || []);
+      setHasMoreFollowing(Boolean(followingRes.hasMore));
     } catch (err) {
       console.error("Failed to load followers/following:", err);
     } finally {
       setIsLoadingFollowLists(false);
+    }
+  };
+
+  const handleLoadMoreFollows = async (tab) => {
+    if (isLoadingMoreFollows) return;
+    setIsLoadingMoreFollows(true);
+    try {
+      const targetHandle = profileData.username || currentUsername;
+      if (tab === "followers") {
+        const nextPage = followersPage + 1;
+        const res = await fetchUserFollowersPage(targetHandle, nextPage);
+        setFollowersList((prev) => {
+          const seen = new Set(prev.map((u) => u.id || u.username));
+          return [...prev, ...(res.followers || []).filter((u) => !seen.has(u.id || u.username))];
+        });
+        setFollowersPage(nextPage);
+        setHasMoreFollowers(Boolean(res.hasMore));
+      } else {
+        const nextPage = followingPage + 1;
+        const res = await fetchUserFollowingPage(targetHandle, nextPage);
+        setFollowingList((prev) => {
+          const seen = new Set(prev.map((u) => u.id || u.username));
+          return [...prev, ...(res.following || []).filter((u) => !seen.has(u.id || u.username))];
+        });
+        setFollowingPage(nextPage);
+        setHasMoreFollowing(Boolean(res.hasMore));
+      }
+    } catch (err) {
+      console.error("Failed to load more:", err);
+    } finally {
+      setIsLoadingMoreFollows(false);
     }
   };
 
@@ -549,12 +604,50 @@ function ProfilePageContent({ currentUsername }) {
                             type="button"
                             onClick={() => {
                               setShowProfileMenu(false);
-                              handleShareProfile();
+                              const link = `${window.location.origin}/u/${profileData.username}`;
+                              navigator.clipboard?.writeText(link);
+                              showToast("Profile link copied!");
                             }}
                             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-[#1b1c19] hover:bg-[#f4f2ea] cursor-pointer"
                           >
                             <LinkIcon className="h-3.5 w-3.5" />
                             <span>Copy Profile Link</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowProfileMenu(false);
+                              const link = `${window.location.origin}/u/${profileData.username}`;
+                              navigate("/messages", { state: { sharedText: `Check out @${profileData.username} on Staple: ${link}` } });
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-[#1b1c19] hover:bg-[#f4f2ea] cursor-pointer"
+                          >
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            <span>Share via Message</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setShowProfileMenu(false);
+                              try {
+                                const res = await toggleRestrictUser(profileData.username);
+                                setProfileData((prev) => ({
+                                  ...prev,
+                                  isRestrictedByViewer: res.isRestricted,
+                                }));
+                                showToast(
+                                  res.isRestricted
+                                    ? `Restricted @${profileData.username}`
+                                    : `Unrestricted @${profileData.username}`
+                                );
+                              } catch {
+                                showToast("Could not update restrict status");
+                              }
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-[#1b1c19] hover:bg-[#f4f2ea] cursor-pointer"
+                          >
+                            <Lock className="h-3.5 w-3.5" />
+                            <span>{profileData.isRestrictedByViewer ? "Unrestrict User" : "Restrict User"}</span>
                           </button>
                           <button
                             type="button"
@@ -854,7 +947,30 @@ function ProfilePageContent({ currentUsername }) {
             </div>
           </div>
 
-          {profileData.isRestricted ? (
+          {profileData.isBlocked ? (
+            <div className="flex flex-col items-center gap-3 rounded-3xl border border-[#ece8de] bg-white px-6 py-12 text-center shadow-xs">
+              <ShieldAlert className="h-7 w-7 text-[#dc2626]" />
+              <p className="text-sm font-bold text-[#1b1c19]">You blocked @{profileData.username}</p>
+              <p className="text-xs text-[#71717a] max-w-xs">
+                Unblock this account to view their posts, reels, and profile activity.
+              </p>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await toggleBlockUser(profileData.username);
+                    setProfileData((prev) => ({ ...prev, isBlocked: res.isBlocked }));
+                    showToast(`Unblocked @${profileData.username}`);
+                  } catch {
+                    showToast("Could not unblock user");
+                  }
+                }}
+                className="mt-1 rounded-full bg-black px-5 py-2 text-xs font-semibold text-white hover:bg-neutral-800 transition cursor-pointer"
+              >
+                Unblock @{profileData.username}
+              </button>
+            </div>
+          ) : profileData.isRestricted ? (
             <div className="flex flex-col items-center gap-2 rounded-3xl border border-[#ece8de] bg-white px-6 py-12 text-center shadow-xs">
               <Lock className="h-7 w-7 text-[#78767b]" />
               <p className="text-sm font-bold text-[#1b1c19]">This account is private</p>
@@ -968,7 +1084,13 @@ function ProfilePageContent({ currentUsername }) {
           initialTab={followersModalTab}
           followers={followersList}
           following={followingList}
+          followersCount={profileData.followersCount}
+          followingCount={profileData.followingCount}
+          hasMoreFollowers={hasMoreFollowers}
+          hasMoreFollowing={hasMoreFollowing}
           isLoading={isLoadingFollowLists}
+          isLoadingMore={isLoadingMoreFollows}
+          onLoadMore={handleLoadMoreFollows}
           onRemoveFollower={async (followerUsername) => {
             try {
               const res = await removeFollower(followerUsername);

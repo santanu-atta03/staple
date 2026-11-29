@@ -73,6 +73,7 @@ import {
 import { toggleFollowUser } from "../users/profile.api";
 import RichText from "../../components/RichText";
 import LikesModal from "../../components/LikesModal";
+import DiscoverPeopleModal from "../../components/DiscoverPeopleModal";
 
 import StoryViewerModal from "./StoryViewerModal";
 import StoryUploadModal from "./StoryUploadModal";
@@ -95,6 +96,7 @@ export default function HomePage() {
   const [hasMore, setHasMore] = useState(false);
   const loadMoreRef = useRef(null);
   const [likesModalPostId, setLikesModalPostId] = useState(null);
+  const [showDiscoverPeople, setShowDiscoverPeople] = useState(false);
   const [commentSortByPost, setCommentSortByPost] = useState({});
   const [commentHasMoreByPost, setCommentHasMoreByPost] = useState({});
   const [commentPageByPost, setCommentPageByPost] = useState({});
@@ -143,8 +145,43 @@ export default function HomePage() {
   const [deletingPost, setDeletingPost] = useState(null);
 
   // Story Modals
-  const [viewerStoryIndex, setViewerStoryIndex] = useState(null);
+  const [viewerStoryIndex, setViewerStoryIndex] = useState(null); // tray index
   const [showStoryUploadModal, setShowStoryUploadModal] = useState(false);
+
+  // Convert flat stories array → tray format for StoryViewerModal
+  // tray = [{ author, stories[], isOwnStory, hasUnseen }]
+  const storiesTray = React.useMemo(() => {
+    const grouped = new Map();
+    stories.forEach((s) => {
+      const key = s.authorId || s.username || s.name;
+      if (!grouped.has(key)) {
+        grouped.set(key, {
+          author: {
+            _id: s.authorId,
+            username: s.username || s.name,
+            name: s.name || s.username,
+            avatar: s.avatar || "/default-avatar.svg",
+          },
+          stories: [],
+          isOwnStory: !!s.isYours,
+          hasUnseen: false,
+        });
+      }
+      const entry = grouped.get(key);
+      entry.stories.push(s);
+      if (!s.isViewed) entry.hasUnseen = true;
+    });
+    // Own story first, then unseen, then seen
+    const tray = Array.from(grouped.values());
+    tray.sort((a, b) => {
+      if (a.isOwnStory) return -1;
+      if (b.isOwnStory) return 1;
+      if (a.hasUnseen && !b.hasUnseen) return -1;
+      if (!a.hasUnseen && b.hasUnseen) return 1;
+      return 0;
+    });
+    return tray;
+  }, [stories]);
 
   // Group Modals
   const [selectedGroup, setSelectedGroup] = useState(null);
@@ -396,7 +433,7 @@ export default function HomePage() {
     return () => clearTimeout(handler);
   }, [searchQuery]);
 
-  const handleSendFriendRequest = async (person, e) => {
+  const handleToggleFollow = async (person, e) => {
     e.stopPropagation();
     try {
       const res = await toggleFollowUser(person.username);
@@ -407,7 +444,6 @@ export default function HomePage() {
             ? {
                 ...p,
                 isFollowing: isNowFollowing,
-                friendStatus: isNowFollowing ? "friends" : "idle",
               }
             : p
         )
@@ -901,7 +937,7 @@ export default function HomePage() {
   };
 
   // Handler: Follow Person (Backend & DB)
-  const handleToggleFollow = async (personId) => {
+  const handleToggleSuggestedFollow = async (personId) => {
     try {
       const updatedPerson = await toggleFollowPerson(personId);
       if (updatedPerson) {
@@ -955,15 +991,20 @@ export default function HomePage() {
   };
 
   // Handler: Story actions
-  const handleOpenStoryViewer = (index) => {
-    setViewerStoryIndex(index);
-    const story = stories[index];
-    if (story) {
-      markStoryViewed(story.id).catch(() => {});
-      // update state
-      setStories((prev) =>
-        prev.map((s, idx) => (idx === index ? { ...s, isViewed: true } : s))
-      );
+  const handleOpenStoryViewer = (trayIdx) => {
+    setViewerStoryIndex(trayIdx);
+    // Mark first unseen slide of this tray entry as viewed
+    const entry = storiesTray[trayIdx];
+    if (entry) {
+      const firstStory = entry.stories.find((s) => !s.isViewed) || entry.stories[0];
+      if (firstStory) {
+        markStoryViewed(firstStory.id || firstStory._id).catch(() => {});
+        setStories((prev) =>
+          prev.map((s) =>
+            (s.id || s._id) === (firstStory.id || firstStory._id) ? { ...s, isViewed: true } : s
+          )
+        );
+      }
     }
   };
 
@@ -1088,9 +1129,9 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={() => {
-                      const ownStoryIdx = stories.findIndex((s) => s.isYours);
-                      if (ownStoryIdx !== -1) {
-                        handleOpenStoryViewer(ownStoryIdx);
+                      const ownTrayIdx = storiesTray.findIndex((e) => e.isOwnStory);
+                      if (ownTrayIdx !== -1) {
+                        handleOpenStoryViewer(ownTrayIdx);
                       } else {
                         setShowStoryUploadModal(true);
                       }
@@ -1121,39 +1162,42 @@ export default function HomePage() {
               </div>
 
               {/* Dynamic Stories List */}
-              {stories
-                .map((story, originalIdx) => ({ story, originalIdx }))
-                .filter(({ story }) => !story.isYours)
-                .map(({ story, originalIdx }) => (
+              {storiesTray
+                .filter((entry) => !entry.isOwnStory)
+                .map((entry, trayIdx) => {
+                  // actual index in full tray (own story is at 0 if present)
+                  const actualTrayIdx = storiesTray.indexOf(entry);
+                  return (
                   <button
-                    key={story.id || originalIdx}
+                    key={entry.author?._id || entry.author?.username || trayIdx}
                     type="button"
-                    onClick={() => handleOpenStoryViewer(originalIdx)}
+                    onClick={() => handleOpenStoryViewer(actualTrayIdx)}
                     className="group flex shrink-0 cursor-pointer flex-col items-center gap-1.5"
                   >
                     <div
                       className={`relative flex h-15 w-15 items-center justify-center rounded-full p-[2.5px] transition duration-200 group-hover:scale-105 ${
-                        story.isViewed
+                        !entry.hasUnseen
                           ? "ring-2 ring-[#e4e0d6] bg-transparent"
                           : "bg-gradient-to-br from-[#da5c40] via-[#b8462c] to-[#18181b] shadow-xs"
                       }`}
                     >
                       <div className="h-full w-full rounded-full bg-[#fbf9f4] p-[2px]">
                         <img
-                          src={story.avatar || "/default-avatar.svg"}
-                          alt={story.name}
+                          src={entry.author?.avatar || "/default-avatar.svg"}
+                          alt={entry.author?.name}
                           className="h-full w-full rounded-full object-cover"
                         />
                       </div>
-                      {!story.isViewed && (
+                      {entry.hasUnseen && (
                         <span className="absolute -bottom-0.5 right-0.5 h-3 w-3 rounded-full bg-[#da5c40] ring-2 ring-[#fbf9f4]" />
                       )}
                     </div>
                     <span className="max-w-18 truncate text-[12px] font-medium text-[#27272a]">
-                      {story.name}
+                      {entry.author?.name || entry.author?.username}
                     </span>
                   </button>
-                ))}
+                );
+              })}
             </div>
           </div>
 
@@ -2356,20 +2400,14 @@ export default function HomePage() {
 
                         <button
                           type="button"
-                          onMouseDown={(e) => handleSendFriendRequest(person, e)}
+                          onMouseDown={(e) => handleToggleFollow(person, e)}
                           className={`rounded-full px-3 py-1 text-xs font-semibold shrink-0 transition active:scale-95 ${
-                            person.friendStatus === "friends"
-                              ? "bg-[#b8ede0] text-[#00201b]"
-                              : person.friendStatus === "added"
+                            person.isFollowing
                               ? "bg-[#b8ede0] text-[#00201b]"
                               : "bg-[#f0eee9] text-[#1b1c19] hover:bg-black hover:text-white"
                           }`}
                         >
-                          {person.friendStatus === "friends"
-                            ? "Following"
-                            : person.friendStatus === "added"
-                            ? "Requested"
-                            : "Follow"}
+                          {person.isFollowing ? "Following" : "Follow"}
                         </button>
                       </div>
                     ))}
@@ -2396,13 +2434,24 @@ export default function HomePage() {
               <h2 className="text-[15px] font-bold text-[#18181b]">
                 People You May Know
               </h2>
-              <button
-                type="button"
-                onClick={() => showToast("All recommendations synced")}
-                className="text-[12px] font-semibold text-[#1863dc] hover:underline"
-              >
-                See All
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDiscoverPeople(true)}
+                  aria-label="Discover people"
+                  title="Discover People"
+                  className="flex h-6 w-6 items-center justify-center rounded-full bg-[#f4f2ea] text-[#18181b] hover:bg-[#e5e2d8] transition"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDiscoverPeople(true)}
+                  className="text-[12px] font-semibold text-[#1863dc] hover:underline"
+                >
+                  See All
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3.5">
@@ -2448,7 +2497,7 @@ export default function HomePage() {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handleToggleFollow(person.id)}
+                      onClick={() => handleToggleSuggestedFollow(person.id)}
                       className={`rounded-full px-3.5 py-1 text-[12px] font-semibold transition active:scale-95 ${
                         person.isFollowing
                           ? "bg-[#edeae3] text-[#18181b]"
@@ -2599,8 +2648,8 @@ export default function HomePage() {
       {/* FULL-SCREEN STORY VIEWER MODAL */}
       {viewerStoryIndex !== null && (
         <StoryViewerModal
-          stories={stories}
-          initialIndex={viewerStoryIndex}
+          tray={storiesTray}
+          initialTrayIdx={viewerStoryIndex}
           currentUser={user}
           onClose={() => setViewerStoryIndex(null)}
           onDeleteStory={handleDeleteOwnStory}
@@ -2672,6 +2721,12 @@ export default function HomePage() {
         postId={likesModalPostId}
         isOpen={!!likesModalPostId}
         onClose={() => setLikesModalPostId(null)}
+      />
+
+      {/* DISCOVER PEOPLE MODAL */}
+      <DiscoverPeopleModal
+        isOpen={showDiscoverPeople}
+        onClose={() => setShowDiscoverPeople(false)}
       />
     </div>
   );

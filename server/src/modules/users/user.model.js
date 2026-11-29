@@ -84,7 +84,7 @@ const userSchema = new mongoose.Schema(
     avatar: {
       type: String,
       default: "/default-avatar.svg",
-    },
+    }, 
 
     followersCount: {
       type: Number,
@@ -118,6 +118,13 @@ const userSchema = new mongoose.Schema(
       enum: ["user", "admin"],
       default: "user",
     },
+    // Administrative roles for fine‑grained access control. A user can have multiple admin roles.
+    // Possible values: SuperAdmin, Admin, Moderator, Support, AnalyticsViewer
+    adminRoles: {
+      type: [String],
+      enum: ["SuperAdmin", "Admin", "Moderator", "Support", "AnalyticsViewer"],
+      default: [],
+    },
 
     deactivatedAt: {
       type: Date,
@@ -133,10 +140,72 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+
+    phone: {
+      type: String,
+      trim: true,
+      maxlength: 30,
+      default: "",
+    },
+
+    birthDate: {
+      type: String,
+      trim: true,
+      maxlength: 30,
+      default: "",
+    },
+
+    twoFactorAuth: {
+      type: Boolean,
+      default: false,
+    },
+
+    privacySettings: {
+      storyReplies: { type: Boolean, default: true },
+      activeStatus: { type: Boolean, default: true },
+      readReceipts: { type: Boolean, default: true },
+      showFollowerCount: { type: Boolean, default: true },
+      showVerifiedBadge: { type: Boolean, default: true },
+      showStudioSound: { type: Boolean, default: true },
+      allowMessagesFrom: {
+        type: String,
+        enum: ["everyone", "followers", "nobody"],
+        default: "everyone",
+      },
+      allowTagging: {
+        type: String,
+        enum: ["everyone", "followers", "nobody"],
+        default: "everyone",
+      },
+    },
+
+    notificationChannels: {
+      pushNotifications: { type: Boolean, default: true },
+      emailNotifications: { type: Boolean, default: false },
+      storyNotifications: { type: Boolean, default: true },
+      peerSignals: { type: Boolean, default: false },
+    },
+
+    appearanceSettings: {
+      theme: { type: String, default: "editorial" },
+      fontSize: { type: String, default: "standard" },
+      highContrastBorders: { type: Boolean, default: false },
+      reduceAnimations: { type: Boolean, default: false },
+    },
+
+    contentSettings: {
+      feedQuality: { type: String, default: "lossless" },
+      losslessAudio: { type: Boolean, default: true },
+      autoplayMedia: { type: Boolean, default: true },
+      sensitiveContentFilter: { type: Boolean, default: true },
+      mutedWords: { type: [String], default: [] },
+    },
   },
   {
     timestamps: true,
   }
 );
+
+userSchema.index({ isActive: 1, deletedAt: 1, emailVerified: 1 });
 
 module.exports = mongoose.model("User", userSchema);

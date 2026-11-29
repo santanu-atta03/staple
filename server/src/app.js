@@ -20,6 +20,7 @@ const uploadRoutes = require("./routes/upload.routes");
 const exploreRoutes = require("./routes/explore.routes");
 const messageRoutes = require("./routes/message.routes");
 const settingsRoutes = require("./routes/settings.routes");
+const storyRoutes = require("./modules/stories/story.routes");
 
 const errorMiddleware = require("./middleware/error.middleware");
 
@@ -64,8 +65,15 @@ app.use(["/api/v1/uploads", "/api/uploads"], uploadRoutes);
 app.use(["/api/v1/explore", "/api/explore"], exploreRoutes);
 app.use(["/api/v1/messages", "/api/messages"], messageRoutes);
 app.use(["/api/v1/settings", "/api/settings"], settingsRoutes);
+app.use(["/api/v1/stories", "/api/stories"], storyRoutes);
 
 // Mount the root-scoped legacy routes last so they cannot shadow module APIs.
+// Admin routes (auth separate)
+const adminRoutes = require('./routes/admin.routes');
+app.use(['/api/v1/admin', '/api/admin'], adminRoutes);
+
+// Mount the root-scoped legacy routes last so they cannot shadow module APIs.
+
 app.use(["/api/v1", "/api"], homeRoutes);
 
 // Global Error Handler

@@ -108,7 +108,7 @@ export async function deleteAccount(password) {
  */
 export async function toggleCloseFriend(friendId) {
   try {
-    const res = await axios.post(`${API_BASE}/close-friends/${friendId}/toggle`);
+    const res = await api.post(`${API_BASE}/close-friends/${friendId}/toggle`);
     return res.data;
   } catch (err) {
     console.error("Failed to toggle close friend:", err);
@@ -121,7 +121,7 @@ export async function toggleCloseFriend(friendId) {
  */
 export async function addCloseFriend(friendData) {
   try {
-    const res = await axios.post(`${API_BASE}/close-friends`, friendData);
+    const res = await api.post(`${API_BASE}/close-friends`, friendData);
     return res.data;
   } catch (err) {
     console.error("Failed to add close friend:", err);
@@ -134,7 +134,7 @@ export async function addCloseFriend(friendData) {
  */
 export async function addMutedWord(word) {
   try {
-    const res = await axios.post(`${API_BASE}/muted-words`, { word });
+    const res = await api.post(`${API_BASE}/muted-words`, { word });
     return res.data;
   } catch (err) {
     console.error("Failed to add muted word:", err);
@@ -147,7 +147,7 @@ export async function addMutedWord(word) {
  */
 export async function removeMutedWord(word) {
   try {
-    const res = await axios.delete(`${API_BASE}/muted-words/${encodeURIComponent(word)}`);
+    const res = await api.delete(`${API_BASE}/muted-words/${encodeURIComponent(word)}`);
     return res.data;
   } catch (err) {
     console.error("Failed to remove muted word:", err);
@@ -160,7 +160,7 @@ export async function removeMutedWord(word) {
  */
 export async function blockUser(userData) {
   try {
-    const res = await axios.post(`${API_BASE}/blocked`, userData);
+    const res = await api.post(`${API_BASE}/blocked`, userData);
     return res.data;
   } catch (err) {
     console.error("Failed to block user:", err);
@@ -173,10 +173,36 @@ export async function blockUser(userData) {
  */
 export async function unblockUser(userId) {
   try {
-    const res = await axios.post(`${API_BASE}/blocked/${userId}/unblock`);
+    const res = await api.post(`${API_BASE}/blocked/${userId}/unblock`);
     return res.data;
   } catch (err) {
     console.error("Failed to unblock user:", err);
+    throw err;
+  }
+}
+
+/**
+ * Restrict an account
+ */
+export async function restrictUser(userData) {
+  try {
+    const res = await api.post(`${API_BASE}/restricted`, userData);
+    return res.data;
+  } catch (err) {
+    console.error("Failed to restrict user:", err);
+    throw err;
+  }
+}
+
+/**
+ * Unrestrict a previously restricted account
+ */
+export async function unrestrictUser(userId) {
+  try {
+    const res = await api.post(`${API_BASE}/restricted/${userId}/unrestrict`);
+    return res.data;
+  } catch (err) {
+    console.error("Failed to unrestrict user:", err);
     throw err;
   }
 }
@@ -186,7 +212,7 @@ export async function unblockUser(userId) {
  */
 export async function submitSupportTicket(ticketData) {
   try {
-    const res = await axios.post(`${API_BASE}/support`, ticketData);
+    const res = await api.post(`${API_BASE}/support`, ticketData);
     return res.data;
   } catch (err) {
     console.error("Failed to submit support ticket:", err);
@@ -199,7 +225,7 @@ export async function submitSupportTicket(ticketData) {
  */
 export async function triggerArchiveExport() {
   try {
-    const res = await axios.post(`${API_BASE}/archive`);
+    const res = await api.post(`${API_BASE}/archive`);
     return res.data;
   } catch (err) {
     console.error("Failed to trigger archive export:", err);

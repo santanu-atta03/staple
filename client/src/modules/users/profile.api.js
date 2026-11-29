@@ -31,15 +31,33 @@ export const createUserHighlight = async (username, highlightData) => {
 };
 
 // Fetch followers list
-export const fetchUserFollowers = async (username) => {
-  const { data } = await api.get(`/users/${encodeURIComponent(username)}/followers`);
+export const fetchUserFollowers = async (username, page = 1, q = "") => {
+  const { data } = await api.get(
+    `/users/${encodeURIComponent(username)}/followers?page=${page}&limit=20&q=${encodeURIComponent(q)}`
+  );
   return data.followers || [];
 };
 
+export const fetchUserFollowersPage = async (username, page = 1, q = "") => {
+  const { data } = await api.get(
+    `/users/${encodeURIComponent(username)}/followers?page=${page}&limit=20&q=${encodeURIComponent(q)}`
+  );
+  return { followers: data.followers || [], hasMore: Boolean(data.hasMore) };
+};
+
 // Fetch following list
-export const fetchUserFollowing = async (username) => {
-  const { data } = await api.get(`/users/${encodeURIComponent(username)}/following`);
+export const fetchUserFollowing = async (username, page = 1, q = "") => {
+  const { data } = await api.get(
+    `/users/${encodeURIComponent(username)}/following?page=${page}&limit=20&q=${encodeURIComponent(q)}`
+  );
   return data.following || [];
+};
+
+export const fetchUserFollowingPage = async (username, page = 1, q = "") => {
+  const { data } = await api.get(
+    `/users/${encodeURIComponent(username)}/following?page=${page}&limit=20&q=${encodeURIComponent(q)}`
+  );
+  return { following: data.following || [], hasMore: Boolean(data.hasMore) };
 };
 
 // Toggle follow / unfollow user
@@ -53,11 +71,16 @@ export const checkUsernameAvailable = async (username) => {
   return Boolean(data.available);
 };
 
-export const uploadProfileMedia = async (file) => {
+export const uploadProfileMedia = async (file, onProgress) => {
   const formData = new FormData();
   formData.append("files", file);
   const { data } = await api.post("/uploads", formData, {
     headers: { "Content-Type": "multipart/form-data" },
+    onUploadProgress: (evt) => {
+      if (onProgress && evt.total) {
+        onProgress(Math.round((evt.loaded * 100) / evt.total));
+      }
+    },
   });
   return data.media?.[0]?.url || "";
 };
@@ -79,6 +102,11 @@ export const removeFollower = async (followerUsername) => {
 
 export const toggleBlockUser = async (username) => {
   const { data } = await api.post(`/users/${encodeURIComponent(username)}/block`);
+  return data;
+};
+
+export const toggleRestrictUser = async (username) => {
+  const { data } = await api.post(`/users/${encodeURIComponent(username)}/restrict`);
   return data;
 };
 

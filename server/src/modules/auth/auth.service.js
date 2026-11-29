@@ -30,6 +30,7 @@ const publicUser = (user) => ({
   avatar: user.avatar || DEFAULT_AVATAR,
   bio: user.bio || "",
   role: user.role || "user",
+  adminRoles: Array.isArray(user.adminRoles) ? user.adminRoles : [],
   emailVerified: user.emailVerified === true,
 });
 

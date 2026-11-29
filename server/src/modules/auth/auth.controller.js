@@ -342,7 +342,7 @@ const getMe = async (req, res) => {
           _id: userId,
           isActive: true,
           emailVerified: true,
-        }).select("_id username email fullName avatar bio website location pronouns cover emailVerified isPrivate");
+        }).select("_id username email fullName avatar bio website location pronouns cover emailVerified isPrivate role adminRoles");
       } catch (dbErr) {
         user = null;
       }
@@ -365,6 +365,8 @@ const getMe = async (req, res) => {
       location: user.location || "",
       pronouns: user.pronouns || "",
       cover: user.cover || "",
+      role: user.role || "user",
+      adminRoles: user.adminRoles || [],
       emailVerified: user.emailVerified !== false,
     };
     return res.status(200).json({ success: true, user: profile });

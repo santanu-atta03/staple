@@ -5,6 +5,7 @@ const CommentReaction = require("./comment-reaction.model");
 const Post = require("../posts/post.model");
 const User = require("../users/user.model");
 const Block = require("../users/block.model");
+const Restrict = require("../users/restrict.model");
 const Follow = require("../follows/follow.model");
 const { canViewPost } = require("../posts/post.service");
 const Notification = require("../notifications/notification.model");
@@ -303,12 +304,23 @@ const getCommentsByPost = async (postId, page = 1, limit = 20, viewerId = null, 
     );
   }
 
+  // Hide comments made by users restricted by the post author (except to the restricted user themselves)
+  const restrictedDocs = await Restrict.find({ restricterId: post.authorId })
+    .select("restrictedId")
+    .lean()
+    .catch(() => []);
+  const hiddenRestrictedIds = restrictedDocs
+    .map((r) => r.restrictedId)
+    .filter((rid) => !viewerId || rid.toString() !== viewerId.toString());
+
+  const excludedUserIds = [...blockedUserIds, ...hiddenRestrictedIds];
+
   const baseFilter = {
     postId,
     parentCommentId: null,
     isDeleted: { $ne: true },
     ...(!isPostOwner ? { isHidden: { $ne: true } } : {}),
-    ...(blockedUserIds.length ? { userId: { $nin: blockedUserIds } } : {}),
+    ...(excludedUserIds.length ? { userId: { $nin: excludedUserIds } } : {}),
   };
 
   const sortSpec =
@@ -334,7 +346,7 @@ const getCommentsByPost = async (postId, page = 1, limit = 20, viewerId = null, 
         parentCommentId: { $in: topIds },
         isDeleted: { $ne: true },
         ...(!isPostOwner ? { isHidden: { $ne: true } } : {}),
-        ...(blockedUserIds.length ? { userId: { $nin: blockedUserIds } } : {}),
+        ...(excludedUserIds.length ? { userId: { $nin: excludedUserIds } } : {}),
       })
         .sort({ createdAt: 1 })
         .populate("userId", "username fullName avatar emailVerified")

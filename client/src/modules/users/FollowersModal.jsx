@@ -9,7 +9,13 @@ export default function FollowersModal({
   isSelf = false,
   followers = [],
   following = [],
+  followersCount,
+  followingCount,
+  hasMoreFollowers = false,
+  hasMoreFollowing = false,
   isLoading = false,
+  isLoadingMore = false,
+  onLoadMore,
   onClose,
   onToggleFollow,
   onRemoveFollower,
@@ -69,7 +75,7 @@ export default function FollowersModal({
                   : "border-transparent text-[#71717a] hover:text-black"
               }`}
             >
-              Followers ({followers.length})
+              Followers ({followersCount ?? followers.length})
             </button>
             <button
               type="button"
@@ -80,7 +86,7 @@ export default function FollowersModal({
                   : "border-transparent text-[#71717a] hover:text-black"
               }`}
             >
-              Following ({following.length})
+              Following ({followingCount ?? following.length})
             </button>
           </div>
 
@@ -116,92 +122,108 @@ export default function FollowersModal({
               No {tab} found.
             </div>
           ) : (
-            filteredList.map((u) => {
-              const isFollowing =
-                followMap[u.username] !== undefined
-                  ? followMap[u.username]
-                  : !!u.isFollowing;
+            <>
+              {filteredList.map((u) => {
+                const isFollowing =
+                  followMap[u.username] !== undefined
+                    ? followMap[u.username]
+                    : !!u.isFollowing;
+                const isRequested = Boolean(u.hasPendingRequest && !isFollowing);
 
-              return (
-                <div
-                  key={u.id || u.username}
-                  className="flex items-center justify-between rounded-2xl bg-white p-2.5 border border-[#ece8de]/50 shadow-2xs hover:bg-[#faf8f4] transition"
-                >
+                return (
                   <div
-                    onClick={() => {
-                      onClose();
-                      navigate(`/u/${u.username}`);
-                    }}
-                    className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                    key={u.id || u.username}
+                    className="flex items-center justify-between rounded-2xl bg-white p-2.5 border border-[#ece8de]/50 shadow-2xs hover:bg-[#faf8f4] transition"
                   >
-                    <img
-                      src={u.avatar || "/default-avatar.svg"}
-                      alt={u.name}
-                      onError={(e) => {
-                        e.currentTarget.src = "/default-avatar.svg";
+                    <div
+                      onClick={() => {
+                        onClose();
+                        navigate(`/u/${u.username}`);
                       }}
-                      className="h-10 w-10 rounded-full object-cover ring-1 ring-black/5 shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <span className="text-[13px] font-semibold text-[#18181b] block truncate hover:underline">
-                        {u.name}
-                      </span>
-                      <span className="text-[11.5px] text-[#71717a] block truncate">
-                        @{u.username}
-                      </span>
-                      {u.mutual && (
-                        <span className="text-[10.5px] text-[#a1a1aa] block truncate">
-                          {u.mutual}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                    >
+                      <img
+                        src={u.avatar || "/default-avatar.svg"}
+                        alt={u.name}
+                        onError={(e) => {
+                          e.currentTarget.src = "/default-avatar.svg";
+                        }}
+                        className="h-10 w-10 rounded-full object-cover ring-1 ring-black/5 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <span className="text-[13px] font-semibold text-[#18181b] block truncate hover:underline">
+                          {u.name}
                         </span>
-                      )}
+                        <span className="text-[11.5px] text-[#71717a] block truncate">
+                          @{u.username}
+                        </span>
+                        {u.mutual && (
+                          <span className="text-[10.5px] text-[#a1a1aa] block truncate">
+                            {u.mutual}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  {!u.isSelf && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isSelf && tab === "followers" && onRemoveFollower && (
+                    {!u.isSelf && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isSelf && tab === "followers" && onRemoveFollower && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (window.confirm(`Remove @${u.username} from your followers?`)) {
+                                onRemoveFollower(u.username);
+                              }
+                            }}
+                            className="rounded-full bg-[#f0eee9] px-3 py-1.5 text-[11.5px] font-medium text-[#dc2626] hover:bg-red-50 transition cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (window.confirm(`Remove @${u.username} from your followers?`)) {
-                              onRemoveFollower(u.username);
-                            }
+                            handleToggle(u);
                           }}
-                          className="rounded-full bg-[#f0eee9] px-3 py-1.5 text-[11.5px] font-medium text-[#dc2626] hover:bg-red-50 transition cursor-pointer"
+                          className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold transition active:scale-95 cursor-pointer shrink-0 ${
+                            isFollowing || isRequested
+                              ? "bg-[#edeae3] text-neutral-800 hover:bg-[#e2ded5]"
+                              : "bg-black text-white hover:bg-neutral-800"
+                          }`}
                         >
-                          Remove
+                          {isFollowing ? (
+                            <>
+                              <Check className="h-3 w-3" />
+                              <span>Following</span>
+                            </>
+                          ) : isRequested ? (
+                            <span>Requested</span>
+                          ) : (
+                            <>
+                              <UserPlus className="h-3 w-3" />
+                              <span>Follow</span>
+                            </>
+                          )}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleToggle(u);
-                        }}
-                        className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold transition active:scale-95 cursor-pointer shrink-0 ${
-                          isFollowing
-                            ? "bg-[#edeae3] text-neutral-800 hover:bg-[#e2ded5]"
-                            : "bg-black text-white hover:bg-neutral-800"
-                        }`}
-                      >
-                        {isFollowing ? (
-                          <>
-                            <Check className="h-3 w-3" />
-                            <span>Following</span>
-                          </>
-                        ) : (
-                          <>
-                            <UserPlus className="h-3 w-3" />
-                            <span>Follow</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {((tab === "followers" && hasMoreFollowers) || (tab === "following" && hasMoreFollowing)) && onLoadMore && (
+                <button
+                  type="button"
+                  disabled={isLoadingMore}
+                  onClick={() => onLoadMore(tab)}
+                  className="mt-2 w-full rounded-2xl border border-[#ece8de] bg-white py-2 text-xs font-semibold text-[#18181b] hover:bg-[#f0eee9] transition cursor-pointer disabled:opacity-50"
+                >
+                  {isLoadingMore ? "Loading more..." : "Load more"}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

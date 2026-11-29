@@ -9,9 +9,11 @@ const Like = require("../modules/likes/like.model");
 const Bookmark = require("../modules/bookmarks/bookmark.model");
 const Comment = require("../modules/comments/comment.model");
 const Follow = require("../modules/follows/follow.model");
+const Block = require("../modules/users/block.model");
 const commentService = require("../modules/comments/comment.service");
 const followService = require("../modules/follows/follow.service");
 const postService = require("../modules/posts/post.service");
+const searchService = require("../modules/search/search.service");
 
 router.use(authenticate.optionalAuthenticate);
 
@@ -19,8 +21,20 @@ const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const getPublicPostQuery = () => ({
   isDeleted: { $ne: true },
+  isDraft: { $ne: true },
+  isArchived: { $ne: true },
   $or: [{ visibility: "public" }, { visibility: { $exists: false } }],
 });
+
+const computeTrendingScore = (post) => {
+  const ageHours = Math.max(0, (Date.now() - new Date(post.createdAt || Date.now()).getTime()) / 3600000);
+  const engagement =
+    (post.likesCount || 0) * 2 +
+    (post.commentsCount || 0) * 3 +
+    (post.sharesCount || 0) * 4 +
+    1;
+  return engagement / Math.pow(ageHours + 2, 1.3);
+};
 
 const mapPost = (post, { likedIds, savedIds, followingIds, commentsByPost }) => {
   const author = post.authorId;
@@ -97,20 +111,58 @@ const getPostInteractions = async (posts, userId) => {
 
 router.get("/", async (req, res, next) => {
   try {
-    const { category = "for-you", view = "all", q = "", sort = "trending" } = req.query;
-    const filter = getPublicPostQuery();
-    if (q) filter.content = { $regex: escapeRegex(String(q).trim()), $options: "i" };
+    const {
+      category = "for-you",
+      view = "all",
+      q = "",
+      sort = "trending",
+      page = 1,
+      limit = 24,
+    } = req.query;
+    const safePage = Math.max(1, parseInt(page, 10) || 1);
+    const safeLimit = Math.min(Math.max(1, parseInt(limit, 10) || 24), 48);
+    const userId = req.user?._id || req.user?.id;
+
+    let blockedIds = [];
+    if (userId && mongoose.isValidObjectId(userId)) {
+      const blocks = await Block.find({
+        $or: [{ blockerId: userId }, { blockedId: userId }],
+      })
+        .select("blockerId blockedId")
+        .lean();
+      blockedIds = blocks.map((b) =>
+        b.blockerId.toString() === userId.toString() ? b.blockedId : b.blockerId
+      );
+    }
+
+    const filter = {
+      ...getPublicPostQuery(),
+      ...(blockedIds.length ? { authorId: { $nin: blockedIds } } : {}),
+    };
+    if (q) {
+      const escaped = escapeRegex(String(q).trim());
+      const tagQ = searchService.normalizeHashtag(q);
+      filter.$and = [
+        {
+          $or: [
+            { content: { $regex: escaped, $options: "i" } },
+            { location: { $regex: escaped, $options: "i" } },
+            ...(tagQ ? [{ tags: { $elemMatch: { $regex: `^#?${escapeRegex(tagQ)}$`, $options: "i" } } }] : []),
+          ],
+        },
+      ];
+    }
     if (category !== "for-you") {
       filter.tags = { $elemMatch: { $regex: `^#?${escapeRegex(String(category))}$`, $options: "i" } };
     }
 
     const posts = await Post.find(filter)
-      .sort(sort === "newest" ? { createdAt: -1 } : { likesCount: -1, commentsCount: -1, createdAt: -1 })
-      .limit(60)
+      .sort({ createdAt: -1 })
+      .limit(120)
       .populate({
         path: "authorId",
-        select: "username fullName avatar emailVerified isActive isPrivate",
-        match: { emailVerified: true, isActive: true, isPrivate: false },
+        select: "username fullName avatar emailVerified isActive isPrivate isSuspended",
+        match: { emailVerified: true, isActive: true, isPrivate: false, isSuspended: { $ne: true } },
       })
       .lean();
     const visiblePosts = posts.filter((post) => {
@@ -119,15 +171,23 @@ router.get("/", async (req, res, next) => {
       if (view === "reels") return post.media?.some((media) => media.type === "video");
       return true;
     });
-    const userId = req.user?._id || req.user?.id;
-    const interactions = await getPostInteractions(visiblePosts, userId);
+
+    if (sort === "trending") {
+      visiblePosts.sort((a, b) => computeTrendingScore(b) - computeTrendingScore(a));
+    }
+
+    const start = (safePage - 1) * safeLimit;
+    const pagedPosts = visiblePosts.slice(start, start + safeLimit);
+    const interactions = await getPostInteractions(pagedPosts, userId);
 
     return res.json({
       success: true,
       category,
       view,
-      count: visiblePosts.length,
-      items: visiblePosts.map((post) => mapPost(post, interactions)),
+      page: safePage,
+      hasMore: start + pagedPosts.length < visiblePosts.length,
+      count: pagedPosts.length,
+      items: pagedPosts.map((post) => mapPost(post, interactions)),
     });
   } catch (error) {
     return next(error);
@@ -137,17 +197,37 @@ router.get("/", async (req, res, next) => {
 router.get("/sidebar", async (req, res, next) => {
   try {
     const userId = req.user?._id || req.user?.id;
+    let blockedIds = [];
+    if (userId && mongoose.isValidObjectId(userId)) {
+      const blocks = await Block.find({
+        $or: [{ blockerId: userId }, { blockedId: userId }],
+      })
+        .select("blockerId blockedId")
+        .lean();
+      blockedIds = blocks.map((b) =>
+        b.blockerId.toString() === userId.toString() ? b.blockedId : b.blockerId
+      );
+    }
+
     const creatorIds = await Post.distinct("authorId", getPublicPostQuery());
-    const users = await User.find({
-      _id: { $in: creatorIds, ...(userId ? { $ne: userId } : {}) },
-      isActive: true,
-      emailVerified: true,
-      isPrivate: false,
-    })
-      .select("_id username fullName avatar followersCount emailVerified")
-      .sort({ followersCount: -1, createdAt: -1 })
-      .limit(5)
-      .lean();
+    const [users, trendingHashtags] = await Promise.all([
+      User.find({
+        _id: {
+          $in: creatorIds,
+          $nin: [...blockedIds, ...(userId ? [userId] : [])],
+        },
+        isActive: true,
+        isSuspended: { $ne: true },
+        emailVerified: true,
+        isPrivate: false,
+      })
+        .select("_id username fullName avatar followersCount emailVerified")
+        .sort({ followersCount: -1, createdAt: -1 })
+        .limit(5)
+        .lean(),
+      searchService.searchHashtags("", { limit: 8 }),
+    ]);
+
     const follows = userId && users.length
       ? await Follow.find({
           followerId: userId,
@@ -160,6 +240,7 @@ router.get("/sidebar", async (req, res, next) => {
       success: true,
       audioTrends: [],
       communities: [],
+      trendingHashtags,
       creators: users.map((person) => ({
         id: person._id.toString(),
         username: person.username,

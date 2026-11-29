@@ -35,22 +35,71 @@ export const replyToNote = async (id, text) => {
   return data;
 };
 
-// Fetch single conversation with messages
-export const fetchConversation = async (id) => {
-  const { data } = await api.get(`/messages/conversations/${id}`);
+// Fetch single conversation with cursor-paginated messages
+export const fetchConversation = async (id, { before = null, limit = 30 } = {}) => {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (before) params.set("before", before);
+  const { data } = await api.get(`/messages/conversations/${id}?${params.toString()}`);
   return data.conversation;
 };
 
-// Send message (supports replyTo and forwarded)
-export const sendMessage = async (id, { text, type = "text", mediaUrl = null, replyTo = null, forwarded = false }) => {
+// Send message (supports replyTo, forwarded, clientTempId, mediaMeta)
+export const sendMessage = async (
+  id,
+  { text = "", type = "text", mediaUrl = null, mediaMeta = null, replyTo = null, forwarded = false, clientTempId = null }
+) => {
   const { data } = await api.post(`/messages/conversations/${id}/messages`, {
     text,
     type,
     mediaUrl,
+    mediaMeta,
     replyTo,
     forwarded,
+    clientTempId,
   });
   return data;
+};
+
+export const markConversationRead = async (id) => {
+  const { data } = await api.post(`/messages/conversations/${id}/read`);
+  return data;
+};
+
+export const editMessage = async (chatId, messageId, text) => {
+  const { data } = await api.patch(`/messages/conversations/${chatId}/messages/${messageId}`, { text });
+  return data;
+};
+
+export const acceptMessageRequest = async (id) => {
+  const { data } = await api.post(`/messages/conversations/${id}/accept`);
+  return data;
+};
+
+export const togglePinConversation = async (id) => {
+  const { data } = await api.post(`/messages/conversations/${id}/pin`);
+  return data;
+};
+
+export const toggleArchiveConversation = async (id) => {
+  const { data } = await api.post(`/messages/conversations/${id}/archive`);
+  return data;
+};
+
+export const uploadMessageMedia = async (files, onProgress, signal) => {
+  const formData = new FormData();
+  for (let i = 0; i < files.length; i++) {
+    formData.append("files", files[i]);
+  }
+  const { data } = await api.post("/uploads", formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+    signal,
+    onUploadProgress: (evt) => {
+      if (onProgress && evt.total) {
+        onProgress(Math.round((evt.loaded * 100) / evt.total));
+      }
+    },
+  });
+  return data.media || [];
 };
 
 // React to message with emoji

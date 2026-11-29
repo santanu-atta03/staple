@@ -13,6 +13,7 @@ import {
   Check,
   Search,
   LogOut,
+  Shield,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
@@ -87,6 +88,8 @@ export default function AppLayout() {
     setShowCreateModal(true);
   };
 
+  const isAdmin = (Array.isArray(user?.adminRoles) && user.adminRoles.length > 0) || user?.role === "admin";
+  const adminNavItem = isAdmin ? { to: "/admin", label: "Admin", icon: Shield } : null;
   const navItems = [
     { to: "/", label: "Home", icon: Home, exact: true },
     { to: "/explore", label: "Explore", icon: Compass },
@@ -95,6 +98,7 @@ export default function AppLayout() {
     { to: "/bookmarks", label: "Bookmarks", icon: Bookmark },
     { to: `/u/${userHandle}`, label: "Profile", icon: User },
     { to: "/settings", label: "Settings", icon: Settings },
+    ...(adminNavItem ? [adminNavItem] : []),
   ];
 
   return (

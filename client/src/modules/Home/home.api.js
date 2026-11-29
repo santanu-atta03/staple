@@ -137,11 +137,6 @@ export const searchPeople = async (query = "") => {
   return data.people || [];
 };
 
-export const sendFriendRequestApi = async (userId) => {
-  const { data } = await api.post(`/notifications/sidebar/suggested/${userId}/toggle`);
-  return data;
-};
-
 export const uploadNewStory = async ({ caption, mediaUrl }) => {
   const { data } = await api.post("/stories", { caption, mediaUrl });
   return data.story;

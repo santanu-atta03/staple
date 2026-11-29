@@ -45,14 +45,14 @@
 | Likes, Comments & Replies | **Verified (MongoDB)** | MongoDB (`Like`, `Comment`, `CommentReaction`, `Post`, `Notification`) | Unique-indexed post likes + paginated `GET /likes/:postId` (`LikesModal`), threaded replies (1-level nesting), comment reactions (`like`/`love`/`laugh`/`wow`/`sad`), edit/delete/hide controls, `commentsDisabled` enforcement, `@mentions` & `#hashtags` (`RichText`), real-time Socket.IO events, and `engagement.test.js` (4-account suite). |
 | Post Sharing | **Verified (MongoDB)** | MongoDB (`Post.sharesCount`) + Web Share / Clipboard | Copy link does not inflate `sharesCount`; `POST /posts/:postId/share` enforces `canViewPost` + blocks unauthorized private post sharing and atomically increments `sharesCount`. |
 | Saved Posts (Bookmarks) | **Verified (MongoDB)** | MongoDB (`Bookmark`) | `explore.routes.js` and `home.routes.js` (`/posts/:postId/bookmark` & `/bookmarks`) persist and hydrate bookmarks from MongoDB. |
-| Search & User Discovery | **Working** | MongoDB + `store.js` | `/search/people` & `/messages/people` query MongoDB `User` + `Follow`, include already-followed users. |
-| Explore | **Working** | MongoDB (`explore.routes.js`) | Public posts, category/view/sort filters, likes, bookmarks, comments. |
+| Search & User Discovery | **Verified (MongoDB)** | MongoDB (`search.service.js`, `SearchHistory`, `Follow`, `FollowRequest`, `Block`) | Unified people, post, hashtag, and suggestion search (`/search`, `/search/people`, `/users/search`, `/search/suggestions`, `/search/history`); followed users remain searchable; mutual-boosted `/users/suggestions`; `DiscoverPeopleModal`; and `search.test.js` (4-account suite). |
+| Explore | **Verified (MongoDB)** | MongoDB (`explore.routes.js` + `search.service.js`) | Public posts with `isDraft`/`isArchived`/`Block` exclusions, recency-weighted trending ranking, pagination (`hasMore`), trending hashtags, `DiscoverPeopleModal`, and `?q=` hashtag navigation. |
 | Notifications | **Partially Working** | `store.js` (`db.json`) | Live Socket.IO badge & follow notifications work, but `Notification` Mongoose model is unused (`store.js` is used instead). |
-| Direct Messaging & Real-Time Chat | **Partially Working** | `store.js` (`db.json`) + Socket.IO | Sender alignment, persistence across refresh, and Socket.IO work, but stored in `db.json` rather than MongoDB. |
+| Direct Messaging & Real-Time Chat | **Verified (MongoDB)** | MongoDB (`Conversation`, `Message`, `Block`) + Socket.IO | Persistent conversations (`directKey` unique index preventing duplicates), cursor-paginated messages, idempotent `clientTempId`, read receipts, typing indicators, online presence, image/video attachments, replies, edits, reactions, unsends, pin/archive/mute, message requests, `+` user discovery (includes followed users), and `messaging.test.js`. |
 | Notes (in Messages) | **Partially Working** | `store.js` (`db.json`) + Socket.IO | Visible to followers/following/chat partners with 24h TTL, but stored in `db.json`, not MongoDB. |
 | Stories | **Partially Working** | `store.js` (`db.json`) | Pause/resume, video sync, and original Staple ring work, but stories are in `db.json` instead of MongoDB (with TTL index). |
 | Reels | **Partially Working** | Filter on video posts | Video posts filter as `reels` in Explore/Profile, but no dedicated Reels vertical feed or view-count tracking exists. |
-| Hashtags | **Partially Working** | `Post.tags` / `store.js` | Tags are extracted and shown in Trending/Explore, but clicking a hashtag does not open a dedicated `#tag` feed view. |
+| Hashtags | **Verified (MongoDB)** | MongoDB (`Post.tags` + `search.service.js`) | Normalized `#tag` aggregation, `/hashtags` & `/hashtags/:tag` endpoints, trending hashtag chips in Explore, and clickable `#tag` navigation via `RichText`. |
 | User Mentions & Tagging | **Missing / Stubbed** | None | `@mention` parsing, autocomplete, and tagged-posts persistence (`tab=tagged` on Profile) are not backed by DB schemas/queries. |
 | Blocking & Reporting | **Partially Working / Missing** | `store.js` (block only) | Block exists in `store.js` settings/chat, but is not enforced across MongoDB `Post`, `Feed`, `Explore`, `Profile`, or `Search`. Reporting has no DB model/endpoint. |
 | Privacy & Account Settings | **Partially Working** | `store.js` (`db.json`) | Settings UI is rich, but `SettingsPage.jsx` persists mostly to `store.js` rather than MongoDB `User` (e.g. `isPrivate` sync). |
@@ -163,3 +163,60 @@
 3. **Phase 3 â€” Mentions, Hashtags, Tagged Posts, & In-App Post Sharing:** Add `@mention` parsing/notifications, clickable `#hashtag` feed filtering, `tab=tagged` on Profile, and sharing posts to DM.
 4. **Phase 4 â€” Reporting & Admin Dashboard:** Add `Report` model, admin role/middleware, moderation APIs, and Admin Dashboard UI.
 5. **Phase 5 â€” Hardening & Optimization:** Lock down CORS allowlist, scope Socket.IO `notes:updated` emissions, clean up residual `ExplorePage`/`SettingsPage` UI details, and add `React.lazy` route splitting.
+
+---
+
+## 5. PROMPT 11 — Stories System (Completed 2026-11-29)
+
+### New Backend Files
+| File | Purpose |
+|---|---|
+| `server/src/modules/stories/story.model.js` | Story schema: slides[], audience, hiddenFrom, TTL 24h index on expiresAt |
+| `server/src/modules/stories/story-view.model.js` | StoryView with unique (storyId, viewerId) index |
+| `server/src/modules/stories/story-reaction.model.js` | StoryReaction with unique (storyId, actorId) index |
+| `server/src/modules/stories/highlight.model.js` | Highlight: ownerId, title, coverUrl, storyIds[], sortOrder |
+| `server/src/modules/stories/close-friend.model.js` | CloseFriend with unique (ownerId, friendId) index |
+| `server/src/modules/stories/story.service.js` | Full service: createStory, getStoriesTray, recordView, reactToStory, replyToStory, Highlights CRUD, CloseFriends toggle |
+| `server/src/modules/stories/story.controller.js` | Express controllers for all story endpoints |
+| `server/src/modules/stories/story.routes.js` | Registered at /api/v1/stories and /api/stories |
+
+### New Frontend Files
+| File | Purpose |
+|---|---|
+| `client/src/modules/stories/story.api.js` | Complete Axios API client for stories, highlights, close friends |
+| `client/src/modules/stories/StoryUploadModal.jsx` | Multi-slide creator: photo/video/text, caption, emoji, location, audience picker |
+| `client/src/modules/stories/StoryViewerModal.jsx` | Full-screen tray viewer: tap navigation, progress bars, reactions, replies |
+| `client/src/modules/stories/CloseFriendsModal.jsx` | Manage close friends list with search and toggle |
+| `client/src/modules/users/HighlightViewerModal.jsx` | Slide-through viewer for a highlight's story slides |
+| `client/src/modules/users/CreateHighlightModal.jsx` | Create a new highlight with title and preset cover |
+
+### Integration Points
+- **HomePage.jsx**: storiesTray useMemo, handleOpenStoryViewer, StoryViewerModal (tray prop), StoryUploadModal
+- **ProfilePage.jsx**: highlights state, fetchUserHighlights, Highlights row rendered at line 747-799, HighlightViewerModal, CreateHighlightModal
+- **app.js**: storyRoutes registered at /api/v1/stories and /api/stories
+
+### Build Status
+- `npm --prefix client run build` — ? PASSED (2270 modules, exit 0)
+- 4 build errors fixed: orphaned `return data;` in home.api.js, 2× duplicate `handleToggleFollow` in ExplorePage.jsx and HomePage.jsx
+
+---
+
+## 6. PROMPT 13 — User Profile, Account Settings, Security & Privacy (Completed 2026-11-29)
+
+### Database & Model Upgrades
+| File | Changes |
+|---|---|
+| `server/src/modules/users/user.model.js` | Added `phone`, `birthDate`, `twoFactorAuth`, `privacySettings`, `notificationChannels`, `appearanceSettings`, `contentSettings` subdocuments and compound active-user index |
+| `server/src/modules/users/restrict.model.js` | New `Restrict` model with unique `(restricterId, restrictedId)` index |
+
+### Backend API & Service Upgrades
+- **Settings Migration (`server/src/routes/settings.routes.js`):** Migrated `GET /settings`, `PATCH /settings`, `PATCH /settings/profile`, `POST /settings/avatar`, `POST /settings/muted-words`, `DELETE /settings/muted-words/:word`, `POST /settings/blocked`, `POST /settings/blocked/:id/unblock`, `POST /settings/restricted`, `POST /settings/restricted/:id/unrestrict`, `POST /settings/close-friends`, and `POST /settings/archive` to MongoDB (`User`, `Block`, `Restrict`, `CloseFriend`, `Follow`, `FollowRequest`, `Post`, `Bookmark`).
+- **Private <-> Public Transition:** Switching `isPrivate` from `true` to `false` in `updateMe` or `PATCH /settings` automatically accepts pending `FollowRequest` records and updates follower/following counts.
+- **Followers & Following Visibility (`user.controller.js`):** `getFollowers` and `getFollowing` enforce block filtering, private-account authorization, search query (`?q=`), and pagination (`page`, `limit`, `hasMore`).
+- **Restrict Enforcement (`comment.service.js`, `notification.service.js`):** Comments by restricted users are hidden from third-party viewers while remaining visible to the restricted author, and restricted users do not trigger notifications to the restricter.
+- **Notification Preferences (`notification.service.js`):** `createNotification` checks recipient preferences (`postLikes`, `comments`, `newFollowers`, `followRequests`, `mentions`, `messages`, `storyNotifications`) before persisting.
+
+### Frontend Fixes & Upgrades
+- **`client/src/modules/settings/settings.api.js`:** Fixed broken `axios.*` calls (replaced with `api.*`) and added `restrictUser` / `unrestrictUser`.
+- **`client/src/modules/settings/SettingsPage.jsx`:** Removed hardcoded mock `blockedUsers`/`friendsList`/`sessions` defaults; fixed session rendering (`current`, `ipAddress`, `lastActiveAt`); fixed `handlePasswordSubmit` error handling; replaced `window.prompt` deactivate/delete flows with accessible confirmation modals; added Restricted Accounts management and granular Notification Preferences toggles.
+- **`client/src/modules/users/ProfilePage.jsx`, `EditProfileModal.jsx`, `FollowersModal.jsx`, `profile.api.js`:** Added upload progress bar for avatar/cover uploads, paginated Followers/Following modal with "Load more" and "Requested" state, Restrict/Unrestrict menu option, blocked-user banner with quick Unblock, and native `navigator.share` + DM profile sharing.

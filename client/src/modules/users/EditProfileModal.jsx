@@ -27,6 +27,7 @@ export default function EditProfileModal({
   });
   const [isSaving, setIsSaving] = useState(false);
   const [uploadingField, setUploadingField] = useState("");
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
   const [usernameStatus, setUsernameStatus] = useState("unchanged"); // unchanged | checking | available | taken | invalid
 
@@ -81,8 +82,9 @@ export default function EditProfileModal({
     }
     setErrorMsg("");
     setUploadingField(field);
+    setUploadProgress(0);
     try {
-      const url = await uploadProfileMedia(file);
+      const url = await uploadProfileMedia(file, (pct) => setUploadProgress(pct));
       if (url) {
         setFormData((prev) => ({ ...prev, [field]: url }));
       }
@@ -90,6 +92,7 @@ export default function EditProfileModal({
       setErrorMsg(err.response?.data?.message || `Failed to upload ${field} image.`);
     } finally {
       setUploadingField("");
+      setUploadProgress(0);
     }
   };
 
@@ -160,6 +163,21 @@ export default function EditProfileModal({
           {errorMsg && (
             <div className="rounded-2xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
               {errorMsg}
+            </div>
+          )}
+
+          {uploadingField && (
+            <div className="rounded-2xl border border-[#ece8de] bg-white px-3.5 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#52525b]">
+                <span>Uploading {uploadingField} photo...</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#f0eee9]">
+                <div
+                  className="h-full bg-[#1863dc] transition-all duration-150"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
             </div>
           )}
 

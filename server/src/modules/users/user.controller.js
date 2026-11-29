@@ -6,7 +6,9 @@ const Post = require("../posts/post.model");
 const Follow = require("../follows/follow.model");
 const FollowRequest = require("../follows/follow-request.model");
 const Block = require("./block.model");
+const Restrict = require("./restrict.model");
 const Report = require("./report.model");
+const redis = require("../../config/redis");
 const followService = require("../follows/follow.service");
 const postService = require("../posts/post.service");
 const Bookmark = require("../bookmarks/bookmark.model");
@@ -42,7 +44,7 @@ const getProfile = async (req, res, next) => {
     }
 
     const isSelf = Boolean(viewerUserId && user._id.toString() === viewerUserId.toString());
-    const [isFollowingDoc, pendingReq, blockDoc] = await Promise.all([
+    const [isFollowingDoc, pendingReq, blockDoc, restrictDoc] = await Promise.all([
       viewerUserId && !isSelf
         ? Follow.exists({ followerId: viewerUserId, followingId: user._id })
         : null,
@@ -51,16 +53,20 @@ const getProfile = async (req, res, next) => {
         : null,
       viewerUserId && !isSelf
         ? Block.findOne({
-            $or: [
-              { blockerId: viewerUserId, blockedId: user._id },
-              { blockerId: user._id, blockedId: viewerUserId },
-            ],
-          }).lean()
+          $or: [
+            { blockerId: viewerUserId, blockedId: user._id },
+            { blockerId: user._id, blockedId: viewerUserId },
+          ],
+        }).lean()
+        : null,
+      viewerUserId && !isSelf
+        ? Restrict.exists({ restricterId: viewerUserId, restrictedId: user._id })
         : null,
     ]);
     const isFollowing = Boolean(isFollowingDoc);
     const hasPendingRequest = Boolean(pendingReq);
     const isBlockedByViewer = Boolean(blockDoc && blockDoc.blockerId.toString() === viewerUserId?.toString());
+    const isRestrictedByViewer = Boolean(restrictDoc);
 
     if (blockDoc && !isBlockedByViewer) {
       return res.status(404).json({ success: false, message: "User not found" });
@@ -69,10 +75,20 @@ const getProfile = async (req, res, next) => {
     const postVisibility = isSelf || isFollowing
       ? ["public", "followers", "private"]
       : ["public"];
-    const [postsCount, followersCount, followingCount, viewerFollowingDocs] = await Promise.all([
+    const [postsCount, reelsCount, followersCount, followingCount, viewerFollowingDocs] = await Promise.all([
       Post.countDocuments({
         authorId: user._id,
         isDeleted: { $ne: true },
+        isDraft: { $ne: true },
+        isArchived: { $ne: true },
+        $or: [{ visibility: { $in: postVisibility } }, { visibility: { $exists: false } }],
+      }),
+      Post.countDocuments({
+        authorId: user._id,
+        isDeleted: { $ne: true },
+        isDraft: { $ne: true },
+        isArchived: { $ne: true },
+        "media.type": "video",
         $or: [{ visibility: { $in: postVisibility } }, { visibility: { $exists: false } }],
       }),
       Follow.countDocuments({ followingId: user._id }),
@@ -120,6 +136,7 @@ const getProfile = async (req, res, next) => {
         cover: user.cover || "",
         joined: user.createdAt ? `Joined ${new Date(user.createdAt).toLocaleDateString()}` : "",
         postsCount,
+        reelsCount,
         followersCount,
         followingCount,
         mutualFollowersCount,
@@ -131,6 +148,7 @@ const getProfile = async (req, res, next) => {
         isFollowing,
         hasPendingRequest,
         isBlocked: isBlockedByViewer,
+        isRestrictedByViewer,
       },
     });
   } catch (err) {
@@ -161,8 +179,43 @@ const updateMe = async (req, res, next) => {
     for (const field of ["bio", "website", "location", "pronouns", "avatar", "cover"]) {
       if (body[field] !== undefined) updates[field] = String(body[field]).trim();
     }
+    const previousUser = await User.findById(userId).select("username isPrivate").lean();
+    if (!previousUser) return res.status(404).json({ success: false, message: "Account not found" });
+
     const user = await User.findByIdAndUpdate(userId, { $set: updates }, { returnDocument: "after", runValidators: true });
     if (!user) return res.status(404).json({ success: false, message: "Account not found" });
+
+    // If switching from private to public, auto-accept pending follow requests
+    if (previousUser.isPrivate && updates.isPrivate === false) {
+      const pendingReqs = await FollowRequest.find({ targetId: userId, status: "pending" }).lean();
+      if (pendingReqs.length > 0) {
+        const ops = pendingReqs.map((r) => ({
+          updateOne: {
+            filter: { followerId: r.requesterId, followingId: userId },
+            update: { $setOnInsert: { followerId: r.requesterId, followingId: userId } },
+            upsert: true,
+          },
+        }));
+        await Follow.bulkWrite(ops);
+        await FollowRequest.deleteMany({ targetId: userId, status: "pending" });
+        const followersCount = await Follow.countDocuments({ followingId: userId });
+        await User.findByIdAndUpdate(userId, { $set: { followersCount } });
+        await Promise.all(
+          pendingReqs.map(async (r) => {
+            const cnt = await Follow.countDocuments({ followerId: r.requesterId });
+            await User.findByIdAndUpdate(r.requesterId, { $set: { followingCount: cnt } });
+          })
+        );
+      }
+    }
+
+    try {
+      await Promise.all([
+        redis.del(`profile:${previousUser.username.toLowerCase()}`),
+        redis.del(`profile:${user.username.toLowerCase()}`),
+      ]);
+    } catch {}
+
     store.initializeUser(user);
     const profileUpdates = {
       ...updates,
@@ -212,7 +265,7 @@ const getUserPosts = async (req, res, next) => {
           caption: post.content || "",
           likes: (post.likesCount || 0).toLocaleString(),
           likesCount: post.likesCount || 0,
-          comments: (post.commentsCount || 0).toLocaleString(),
+          comments: (post.comments || []),
           commentsCount: post.commentsCount || 0,
           hasCarousel: (post.media?.length || 0) > 1,
           type: post.media?.some((media) => media.type === "video") ? "reel" : "photo",
@@ -286,20 +339,20 @@ const getUserPosts = async (req, res, next) => {
         }
       }
       posts = visibleSavedPosts.map((post) => ({
-          id: post._id.toString(),
-          _id: post._id.toString(),
-          image: post.media?.[0]?.url || "",
-          caption: post.content || "",
-          likes: (post.likesCount || 0).toLocaleString(),
-          likesCount: post.likesCount || 0,
-          comments: (post.commentsCount || 0).toLocaleString(),
-          commentsCount: post.commentsCount || 0,
-          hasCarousel: (post.media?.length || 0) > 1,
-          type: post.media?.some((media) => media.type === "video") ? "reel" : "photo",
-          time: post.createdAt ? new Date(post.createdAt).toLocaleDateString() : "",
-          location: post.location || "",
-          authorId: post.authorId,
-        }));
+        id: post._id.toString(),
+        _id: post._id.toString(),
+        image: post.media?.[0]?.url || "",
+        caption: post.content || "",
+        likes: (post.likesCount || 0).toLocaleString(),
+        likesCount: post.likesCount || 0,
+        comments: (post.commentsCount || 0).toLocaleString(),
+        commentsCount: post.commentsCount || 0,
+        hasCarousel: (post.media?.length || 0) > 1,
+        type: post.media?.some((media) => media.type === "video") ? "reel" : "photo",
+        time: post.createdAt ? new Date(post.createdAt).toLocaleDateString() : "",
+        location: post.location || "",
+        authorId: post.authorId,
+      }));
     }
     res.json({ success: true, tab, count: posts.length, posts });
   } catch (err) {
@@ -340,27 +393,65 @@ const getFollowers = async (req, res, next) => {
     const { username } = req.params;
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const q = String(req.query.q || "").trim().toLowerCase();
 
-    const target = await User.findOne({ username: String(username).toLowerCase(), isActive: true })
+    const target = await User.findOne({ username: String(username).toLowerCase(), isActive: true, deletedAt: null })
       .select("_id isPrivate")
       .lean();
     if (!target) return res.json({ success: true, followers: [], hasMore: false });
     const viewerId = req.user?._id || req.user?.id;
+
+    // Enforce block visibility
+    if (viewerId && viewerId.toString() !== target._id.toString()) {
+      const blockedByTarget = await Block.exists({ blockerId: target._id, blockedId: viewerId });
+      if (blockedByTarget) return res.status(404).json({ success: false, message: "User not found" });
+    }
+
     const canView = !target.isPrivate ||
       viewerId?.toString() === target._id.toString() ||
       (viewerId && await Follow.exists({ followerId: viewerId, followingId: target._id }));
     if (!canView) return res.status(403).json({ success: false, message: "This account is private" });
-    const followers = await followService.getFollowersList(target._id, page, limit, limit + 1);
-    const hasMore = followers.length > limit;
-    const sliced = hasMore ? followers.slice(0, limit) : followers;
 
-    const followedIds = viewerId && sliced.length
-      ? await Follow.find({
-          followerId: viewerId,
-          followingId: { $in: sliced.map((person) => person._id) },
-        }).select("followingId").lean()
-      : [];
+    let blockedSet = new Set();
+    if (viewerId) {
+      const blocks = await Block.find({
+        $or: [{ blockerId: viewerId }, { blockedId: viewerId }],
+      }).select("blockerId blockedId").lean();
+      blocks.forEach((b) => {
+        blockedSet.add(
+          b.blockerId.toString() === viewerId.toString() ? b.blockedId.toString() : b.blockerId.toString()
+        );
+      });
+    }
+
+    let followers = await followService.getFollowersList(target._id, page, limit, limit + 1);
+    const hasMore = followers.length > limit;
+    let sliced = hasMore ? followers.slice(0, limit) : followers;
+    sliced = sliced.filter((person) => !blockedSet.has(person._id.toString()));
+    if (q) {
+      sliced = sliced.filter(
+        (person) =>
+          (person.username || "").toLowerCase().includes(q) ||
+          (person.fullName || "").toLowerCase().includes(q)
+      );
+    }
+
+    const [followedIds, pendingIds] = viewerId && sliced.length
+      ? await Promise.all([
+          Follow.find({
+            followerId: viewerId,
+            followingId: { $in: sliced.map((person) => person._id) },
+          }).select("followingId").lean(),
+          FollowRequest.find({
+            requesterId: viewerId,
+            targetId: { $in: sliced.map((person) => person._id) },
+            status: "pending",
+          }).select("targetId").lean(),
+        ])
+      : [[], []];
     const followingSet = new Set(followedIds.map((item) => item.followingId.toString()));
+    const pendingSet = new Set(pendingIds.map((item) => item.targetId.toString()));
+
     return res.json({
       success: true,
       hasMore,
@@ -371,6 +462,7 @@ const getFollowers = async (req, res, next) => {
         avatar: person.avatar || "/default-avatar.svg",
         isSelf: Boolean(viewerId && person._id.toString() === viewerId.toString()),
         isFollowing: followingSet.has(person._id.toString()),
+        hasPendingRequest: pendingSet.has(person._id.toString()),
       })),
     });
   } catch (err) {
@@ -383,27 +475,63 @@ const getFollowing = async (req, res, next) => {
     const { username } = req.params;
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const q = String(req.query.q || "").trim().toLowerCase();
 
-    const target = await User.findOne({ username: String(username).toLowerCase(), isActive: true })
+    const target = await User.findOne({ username: String(username).toLowerCase(), isActive: true, deletedAt: null })
       .select("_id isPrivate")
       .lean();
     if (!target) return res.json({ success: true, following: [], hasMore: false });
     const viewerId = req.user?._id || req.user?.id;
+
+    if (viewerId && viewerId.toString() !== target._id.toString()) {
+      const blockedByTarget = await Block.exists({ blockerId: target._id, blockedId: viewerId });
+      if (blockedByTarget) return res.status(404).json({ success: false, message: "User not found" });
+    }
+
     const canView = !target.isPrivate ||
       viewerId?.toString() === target._id.toString() ||
       (viewerId && await Follow.exists({ followerId: viewerId, followingId: target._id }));
     if (!canView) return res.status(403).json({ success: false, message: "This account is private" });
+
+    let blockedSet = new Set();
+    if (viewerId) {
+      const blocks = await Block.find({
+        $or: [{ blockerId: viewerId }, { blockedId: viewerId }],
+      }).select("blockerId blockedId").lean();
+      blocks.forEach((b) => {
+        blockedSet.add(
+          b.blockerId.toString() === viewerId.toString() ? b.blockedId.toString() : b.blockerId.toString()
+        );
+      });
+    }
+
     const following = await followService.getFollowingList(target._id, page, limit, limit + 1);
     const hasMore = following.length > limit;
-    const sliced = hasMore ? following.slice(0, limit) : following;
+    let sliced = hasMore ? following.slice(0, limit) : following;
+    sliced = sliced.filter((person) => !blockedSet.has(person._id.toString()));
+    if (q) {
+      sliced = sliced.filter(
+        (person) =>
+          (person.username || "").toLowerCase().includes(q) ||
+          (person.fullName || "").toLowerCase().includes(q)
+      );
+    }
 
-    const followedIds = viewerId && sliced.length
-      ? await Follow.find({
-          followerId: viewerId,
-          followingId: { $in: sliced.map((person) => person._id) },
-        }).select("followingId").lean()
-      : [];
+    const [followedIds, pendingIds] = viewerId && sliced.length
+      ? await Promise.all([
+          Follow.find({
+            followerId: viewerId,
+            followingId: { $in: sliced.map((person) => person._id) },
+          }).select("followingId").lean(),
+          FollowRequest.find({
+            requesterId: viewerId,
+            targetId: { $in: sliced.map((person) => person._id) },
+            status: "pending",
+          }).select("targetId").lean(),
+        ])
+      : [[], []];
     const followingSet = new Set(followedIds.map((item) => item.followingId.toString()));
+    const pendingSet = new Set(pendingIds.map((item) => item.targetId.toString()));
 
     return res.json({
       success: true,
@@ -415,6 +543,7 @@ const getFollowing = async (req, res, next) => {
         avatar: person.avatar || "/default-avatar.svg",
         isSelf: Boolean(viewerId && person._id.toString() === viewerId.toString()),
         isFollowing: followingSet.has(person._id.toString()),
+        hasPendingRequest: pendingSet.has(person._id.toString()),
       })),
     });
   } catch (err) {
@@ -526,7 +655,7 @@ const toggleFollow = async (req, res, next) => {
           titleSuffix: " started following you.",
           subtext: "Just now",
           time: "Just now",
-          isFriendRequest: false,
+
           createdAt: new Date().toISOString(),
         });
         store.saveData();
@@ -566,7 +695,16 @@ const toggleFollow = async (req, res, next) => {
 const searchUsers = async (req, res, next) => {
   try {
     const q = req.query.q || "";
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = parseInt(req.query.limit, 10) || 20;
     const viewerUserId = req.user?._id || req.user?.id;
+
+    if (mongoose.connection.readyState === 1) {
+      const searchService = require("../search/search.service");
+      const result = await searchService.searchPeople(q, viewerUserId, { page, limit });
+      return res.json({ success: true, count: result.people.length, ...result });
+    }
+
     const people = store.searchUsers(q, viewerUserId);
     res.json({ success: true, count: people.length, people });
   } catch (err) {
@@ -690,10 +828,96 @@ const toggleBlockUser = async (req, res, next) => {
           ],
         }),
       ]);
+      const [userFollowers, userFollowing, targetFollowers, targetFollowing] = await Promise.all([
+        Follow.countDocuments({ followingId: userId }),
+        Follow.countDocuments({ followerId: userId }),
+        Follow.countDocuments({ followingId: target._id }),
+        Follow.countDocuments({ followerId: target._id }),
+      ]);
+      await Promise.all([
+        User.findByIdAndUpdate(userId, { $set: { followersCount: userFollowers, followingCount: userFollowing } }),
+        User.findByIdAndUpdate(target._id, { $set: { followersCount: targetFollowers, followingCount: targetFollowing } }),
+      ]);
       isBlocked = true;
     }
 
     res.json({ success: true, isBlocked });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const toggleRestrictUser = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const targetUsername = String(req.params.username || "").toLowerCase().trim();
+    const target = await User.findOne({ username: targetUsername, deletedAt: null }).select("_id username");
+    if (!target) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    if (target._id.toString() === userId.toString()) {
+      return res.status(400).json({ success: false, message: "You cannot restrict yourself" });
+    }
+
+    const existing = await Restrict.findOne({ restricterId: userId, restrictedId: target._id });
+    let isRestricted = false;
+    if (existing) {
+      await Restrict.deleteOne({ _id: existing._id });
+      isRestricted = false;
+    } else {
+      await Restrict.create({ restricterId: userId, restrictedId: target._id });
+      isRestricted = true;
+    }
+
+    res.json({ success: true, isRestricted });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const getBlockedUsers = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const blocks = await Block.find({ blockerId: userId })
+      .sort({ createdAt: -1 })
+      .populate("blockedId", "username fullName avatar")
+      .lean();
+    res.json({
+      success: true,
+      blockedUsers: blocks
+        .filter((b) => b.blockedId)
+        .map((b) => ({
+          id: b.blockedId._id.toString(),
+          username: b.blockedId.username,
+          name: b.blockedId.fullName || b.blockedId.username,
+          avatar: b.blockedId.avatar || "/default-avatar.svg",
+          blockedAt: b.createdAt,
+        })),
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const getRestrictedUsers = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const restricts = await Restrict.find({ restricterId: userId })
+      .sort({ createdAt: -1 })
+      .populate("restrictedId", "username fullName avatar")
+      .lean();
+    res.json({
+      success: true,
+      restrictedUsers: restricts
+        .filter((r) => r.restrictedId)
+        .map((r) => ({
+          id: r.restrictedId._id.toString(),
+          username: r.restrictedId.username,
+          name: r.restrictedId.fullName || r.restrictedId.username,
+          avatar: r.restrictedId.avatar || "/default-avatar.svg",
+          restrictedAt: r.createdAt,
+        })),
+    });
   } catch (err) {
     next(err);
   }
@@ -784,6 +1008,21 @@ const getSuggestedAccounts = async (req, res, next) => {
       excludedIds.add(b.blockedId.toString());
     });
 
+    const followingIds = followingDocs.map((d) => d.followingId);
+    const secondDegreeDocs = followingIds.length
+      ? await Follow.find({
+          followerId: { $in: followingIds },
+          followingId: { $nin: Array.from(excludedIds) },
+        })
+          .select("followingId")
+          .lean()
+      : [];
+    const mutualScoreMap = new Map();
+    secondDegreeDocs.forEach((d) => {
+      const id = d.followingId.toString();
+      mutualScoreMap.set(id, (mutualScoreMap.get(id) || 0) + 1);
+    });
+
     const users = await User.find({
       _id: { $nin: Array.from(excludedIds) },
       isActive: true,
@@ -794,12 +1033,22 @@ const getSuggestedAccounts = async (req, res, next) => {
     })
       .select("_id username fullName avatar bio followersCount")
       .sort({ followersCount: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(limit + 1)
+      .limit(100)
       .lean();
 
-    const hasMore = users.length > limit;
-    const sliced = hasMore ? users.slice(0, limit) : users;
+    const rankedUsers = users
+      .map((u) => {
+        const mutualCount = mutualScoreMap.get(u._id.toString()) || 0;
+        return {
+          ...u,
+          mutualCount,
+          _score: mutualCount * 10 + Math.log10((u.followersCount || 0) + 1) * 3,
+        };
+      })
+      .sort((a, b) => b._score - a._score);
+
+    const sliced = rankedUsers.slice(skip, skip + limit);
+    const hasMore = rankedUsers.length > skip + limit;
 
     res.json({
       success: true,
@@ -811,6 +1060,7 @@ const getSuggestedAccounts = async (req, res, next) => {
         avatar: u.avatar || "/default-avatar.svg",
         bio: u.bio || "",
         followersCount: u.followersCount || 0,
+        mutualCount: u.mutualCount || 0,
         isFollowing: false,
       })),
     });
@@ -869,6 +1119,9 @@ module.exports = {
   respondFollowRequest,
   removeFollower,
   toggleBlockUser,
+  toggleRestrictUser,
+  getBlockedUsers,
+  getRestrictedUsers,
   reportUser,
   getSuggestedAccounts,
   getMutualFollowers,
