@@ -164,6 +164,7 @@ const userSchema = new mongoose.Schema(
       storyReplies: { type: Boolean, default: true },
       activeStatus: { type: Boolean, default: true },
       readReceipts: { type: Boolean, default: true },
+      typingIndicators: { type: Boolean, default: true },
       showFollowerCount: { type: Boolean, default: true },
       showVerifiedBadge: { type: Boolean, default: true },
       showStudioSound: { type: Boolean, default: true },
@@ -172,7 +173,17 @@ const userSchema = new mongoose.Schema(
         enum: ["everyone", "followers", "nobody"],
         default: "everyone",
       },
+      allowGroupInvites: {
+        type: String,
+        enum: ["everyone", "followers", "nobody"],
+        default: "everyone",
+      },
       allowTagging: {
+        type: String,
+        enum: ["everyone", "followers", "nobody"],
+        default: "everyone",
+      },
+      allowMentions: {
         type: String,
         enum: ["everyone", "followers", "nobody"],
         default: "everyone",
@@ -184,21 +195,87 @@ const userSchema = new mongoose.Schema(
       emailNotifications: { type: Boolean, default: false },
       storyNotifications: { type: Boolean, default: true },
       peerSignals: { type: Boolean, default: false },
+      quietHoursEnabled: { type: Boolean, default: false },
+      quietHoursStart: { type: String, default: "22:00" },
+      quietHoursEnd: { type: String, default: "07:00" },
+      notificationSound: { type: Boolean, default: true },
+      hidePreviewContent: { type: Boolean, default: false },
+      showUnreadBadge: { type: Boolean, default: true },
     },
 
     appearanceSettings: {
-      theme: { type: String, default: "editorial" },
-      fontSize: { type: String, default: "standard" },
+      theme: {
+        type: String,
+        enum: ["light", "dark", "system", "editorial", "warm", "monochrome"],
+        default: "light",
+      },
+      accentColor: {
+        type: String,
+        enum: ["coral", "indigo", "emerald", "amber", "slate"],
+        default: "coral",
+      },
+      fontSize: {
+        type: String,
+        enum: ["compact", "standard", "large", "xl"],
+        default: "standard",
+      },
+      density: {
+        type: String,
+        enum: ["comfortable", "compact"],
+        default: "comfortable",
+      },
       highContrastBorders: { type: Boolean, default: false },
       reduceAnimations: { type: Boolean, default: false },
     },
 
+    accessibilitySettings: {
+      largerText: { type: Boolean, default: false },
+      reducedMotion: { type: Boolean, default: false },
+      highContrast: { type: Boolean, default: false },
+      screenReaderHints: { type: Boolean, default: true },
+      alwaysShowCaptions: { type: Boolean, default: true },
+      keyboardShortcuts: { type: Boolean, default: true },
+    },
+
+    languageSettings: {
+      language: {
+        type: String,
+        enum: ["en", "es", "fr", "de", "ja"],
+        default: "en",
+      },
+      dateFormat: {
+        type: String,
+        enum: ["auto", "MM/DD/YYYY", "DD/MM/YYYY", "YYYY-MM-DD"],
+        default: "auto",
+      },
+      timeFormat: {
+        type: String,
+        enum: ["12h", "24h"],
+        default: "12h",
+      },
+    },
+
     contentSettings: {
       feedQuality: { type: String, default: "lossless" },
+      defaultFeed: {
+        type: String,
+        enum: ["for-you", "following", "chronological"],
+        default: "for-you",
+      },
+      hideSuggestedPosts: { type: Boolean, default: false },
+      dataSaverMode: { type: Boolean, default: false },
+      imageQuality: {
+        type: String,
+        enum: ["auto", "high", "data-saver"],
+        default: "auto",
+      },
       losslessAudio: { type: Boolean, default: true },
       autoplayMedia: { type: Boolean, default: true },
       sensitiveContentFilter: { type: Boolean, default: true },
       mutedWords: { type: [String], default: [] },
+      preferredTopics: { type: [String], default: [] },
+      mutedAccounts: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+      hiddenPostIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Post" }],
     },
   },
   {
@@ -207,5 +284,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ isActive: 1, deletedAt: 1, emailVerified: 1 });
+userSchema.index({ username: 1, isActive: 1, isSuspended: 1, deletedAt: 1 });
+userSchema.index({ fullName: 1 });
 
 module.exports = mongoose.model("User", userSchema);

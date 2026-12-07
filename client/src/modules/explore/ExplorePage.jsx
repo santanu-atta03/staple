@@ -25,12 +25,16 @@ import {
   Hash,
   Clock,
   Trash2,
+  MapPin,
+  EyeOff,
 } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
 import {
   fetchExploreFeedPage,
   fetchExploreSidebar,
+  fetchExploreTopics,
+  submitExploreFeedback,
   fetchSearchSuggestions,
   saveSearchHistory,
   deleteSearchHistoryItem,
@@ -66,8 +70,10 @@ export default function ExplorePage() {
   const [activeCategory, setActiveCategory] = useState("for-you");
   const [activeView, setActiveView] = useState("all"); // 'all' | 'photos' | 'reels'
   const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
+  const [locationFilter, setLocationFilter] = useState(() => searchParams.get("location") || "");
   const [sortBy, setSortBy] = useState("trending");
   const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [dynamicTopics, setDynamicTopics] = useState([]);
 
   // People, hashtags & search history state
   const [matchingPeople, setMatchingPeople] = useState([]);
@@ -103,6 +109,7 @@ export default function ExplorePage() {
 
   const isInitialMount = useRef(true);
   const searchAbortRef = useRef(null);
+  const sentinelRef = useRef(null);
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -128,6 +135,7 @@ export default function ExplorePage() {
         category: activeCategory,
         view: activeView,
         q: searchQuery,
+        location: locationFilter,
         sort: sortBy,
         page: targetPage,
         limit: 24,
@@ -166,14 +174,52 @@ export default function ExplorePage() {
 
   useEffect(() => {
     loadExploreData(true);
-  }, [activeCategory, activeView, sortBy, verifiedOnly]);
+  }, [activeCategory, activeView, sortBy, verifiedOnly, locationFilter]);
 
   useEffect(() => {
     loadSidebar();
+    fetchExploreTopics()
+      .then((topics) => setDynamicTopics(topics || []))
+      .catch(() => {});
     return () => {
       audioEngine.stop();
     };
   }, []);
+
+  // Infinite scroll observer
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || isLoadingMore) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && hasMore && !isLoadingMore) {
+          loadExploreData(false, { targetPage: page + 1, append: true });
+        }
+      },
+      { rootMargin: "240px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, isLoadingMore, page]);
+
+  const handleNotInterested = async (postId, e) => {
+    e?.stopPropagation?.();
+    setItems((prev) => prev.filter((p) => p._id !== postId));
+    try {
+      await submitExploreFeedback({ action: "not_interested", postId });
+      showToast("We'll show fewer posts like this");
+    } catch {}
+  };
+
+  const handleHideCreator = async (creatorId, e) => {
+    e?.stopPropagation?.();
+    setCreators((prev) => prev.filter((c) => c.id !== creatorId));
+    setItems((prev) => prev.filter((p) => (p.authorId?._id || p.authorId?.id) !== creatorId));
+    try {
+      await submitExploreFeedback({ action: "hide_creator", creatorId });
+      showToast("Creator hidden from suggestions");
+    } catch {}
+  };
 
   // Debounced search + suggestions + AbortController cancellation
   useEffect(() => {
@@ -534,10 +580,24 @@ export default function ExplorePage() {
         {media?.url ? (
           <img
             src={media.url}
-            alt={item.title}
+            alt={item.title || item.content || "Explore media"}
+            loading="lazy"
             className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
           />
         ) : null}
+
+        {/* Not Interested feedback button on hover */}
+        {user && (
+          <button
+            type="button"
+            title="Not interested"
+            aria-label="Not interested in this post"
+            onClick={(e) => handleNotInterested(item._id, e)}
+            className="absolute top-2.5 left-2.5 z-20 hidden h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-xs transition hover:bg-black group-hover:flex"
+          >
+            <EyeOff className="h-3.5 w-3.5" />
+          </button>
+        )}
 
         {/* Double-Click Flying Heart Overlay */}
         {flyingHeartPostId === item._id && (
@@ -609,8 +669,16 @@ export default function ExplorePage() {
                   value={searchQuery}
                   onFocus={() => setIsSearchFocused(true)}
                   onBlur={() => setTimeout(() => setIsSearchFocused(false), 250)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setIsSearchFocused(false);
+                    } else if (e.key === "Enter" && searchQuery.trim()) {
+                      handleSelectSearchTerm(searchQuery.trim(), "all");
+                    }
+                  }}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search photos, creators, reels, places, and tags..."
+                  aria-label="Global search"
                   className="w-full bg-transparent text-[13px] text-[#18181b] placeholder-[#71717a] outline-none"
                 />
                 {searchQuery && (
@@ -806,9 +874,14 @@ export default function ExplorePage() {
             )}
           </div>
 
-          {/* HORIZONTAL CATEGORY TAGS SCROLLER */}
+          {/* HORIZONTAL CATEGORY TAGS SCROLLER (Dynamic DB topics + For You) */}
           <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
-            {categories.map((cat) => {
+            {[
+              { id: "for-you", label: "For You" },
+              ...(dynamicTopics.length > 0
+                ? dynamicTopics.filter((t) => t.id !== "for-you")
+                : categories.filter((c) => c.id !== "for-you")),
+            ].map((cat) => {
               const isActive = activeCategory === cat.id;
 
               return (
@@ -823,10 +896,76 @@ export default function ExplorePage() {
                   }`}
                 >
                   <span>{cat.label}</span>
+                  {cat.postsCount ? (
+                    <span className="text-[10px] opacity-70">({cat.postsCount})</span>
+                  ) : null}
                 </button>
               );
             })}
+
+            {locationFilter && (
+              <button
+                type="button"
+                onClick={() => setLocationFilter("")}
+                className="flex shrink-0 items-center gap-1 rounded-full bg-[#1863dc]/10 px-3 py-1.5 text-[12px] font-medium text-[#1863dc]"
+              >
+                <MapPin className="h-3 w-3" />
+                <span>{locationFilter}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
+
+          {/* People Search Results Strip when searching */}
+          {searchQuery.trim() && matchingPeople.length > 0 && (
+            <div className="rounded-[22px] border border-[#ece8de]/70 bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+              <div className="flex items-center justify-between mb-2.5">
+                <h2 className="text-[13px] font-bold text-[#18181b]">People matching &ldquo;{searchQuery.trim()}&rdquo;</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowDiscoverModal(true)}
+                  className="text-[11.5px] font-semibold text-[#1863dc] hover:underline"
+                >
+                  See all
+                </button>
+              </div>
+              <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-1">
+                {matchingPeople.map((person) => (
+                  <div
+                    key={person.id || person.username}
+                    onClick={() => navigate(`/u/${person.username}`)}
+                    className="flex shrink-0 items-center gap-2.5 rounded-2xl border border-[#ece8de] bg-[#fbfaf8] px-3 py-2 cursor-pointer hover:bg-[#f4f2ea] transition"
+                  >
+                    <img
+                      src={person.avatar || "/default-avatar.svg"}
+                      alt={person.name}
+                      onError={(e) => {
+                        e.currentTarget.src = "/default-avatar.svg";
+                      }}
+                      className="h-9 w-9 rounded-full object-cover"
+                    />
+                    <div className="min-w-0 max-w-[130px]">
+                      <p className="truncate text-[12.5px] font-semibold text-[#18181b]">{person.name}</p>
+                      <p className="truncate text-[11px] text-[#71717a]">@{person.username}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleFollow(person, e)}
+                      className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                        person.isFollowing
+                          ? "bg-[#edeae3] text-[#18181b]"
+                          : person.isRequested
+                          ? "bg-[#f4f2ea] text-[#52525b]"
+                          : "bg-black text-white hover:bg-neutral-800"
+                      }`}
+                    >
+                      {person.isFollowing ? "Following" : person.isRequested ? "Requested" : "Follow"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Header Row: "Explore Feed" + Realtime badge + View Switcher */}
           <div className="flex items-center justify-between px-1">
@@ -924,6 +1063,27 @@ export default function ExplorePage() {
 
               {/* Subsequent items */}
               {items.slice(3).map((item, subIdx) => renderCard(item, subIdx + 3))}
+            </div>
+          )}
+
+          {/* Infinite Scroll Sentinel & Load More */}
+          {hasMore && (
+            <div ref={sentinelRef} className="flex items-center justify-center py-4">
+              <button
+                type="button"
+                onClick={() => loadExploreData(false, { targetPage: page + 1, append: true })}
+                disabled={isLoadingMore}
+                className="flex items-center gap-2 rounded-full border border-[#ece8de] bg-white px-5 py-2 text-[12.5px] font-semibold text-[#18181b] hover:bg-[#f4f2ea] disabled:opacity-60"
+              >
+                {isLoadingMore ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Loading more...</span>
+                  </>
+                ) : (
+                  <span>Load more</span>
+                )}
+              </button>
             </div>
           )}
         </section>
@@ -1027,17 +1187,30 @@ export default function ExplorePage() {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleToggleCreatorFollow(creator.id)}
-                    className={`rounded-full px-4 py-1 text-[11.5px] font-semibold transition active:scale-95 ${
-                      creator.isFollowing
-                        ? "bg-[#edeae3] text-[#18181b]"
-                        : "bg-black text-white hover:bg-neutral-800"
-                    }`}
-                  >
-                    {creator.isFollowing ? "Following" : "Follow"}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleCreatorFollow(creator.id)}
+                      className={`rounded-full px-4 py-1 text-[11.5px] font-semibold transition active:scale-95 ${
+                        creator.isFollowing
+                          ? "bg-[#edeae3] text-[#18181b]"
+                          : "bg-black text-white hover:bg-neutral-800"
+                      }`}
+                    >
+                      {creator.isFollowing ? "Following" : "Follow"}
+                    </button>
+                    {user && (
+                      <button
+                        type="button"
+                        aria-label={`Hide ${creator.username}`}
+                        title="Hide suggestion"
+                        onClick={(e) => handleHideCreator(creator.id, e)}
+                        className="rounded-full p-1 text-[#71717a] hover:bg-[#f0eee9] hover:text-black"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

@@ -106,7 +106,7 @@ const formatConversation = (
       followersCount : p.followersCount || 0,
       followingCount : p.followingCount || 0,
       avatar: p.avatar || "/default-avatar.svg",
-      isOnline: isUserOnline(String(p._id)),
+      isOnline: p.privacySettings?.activeStatus === false ? false : isUserOnline(String(p._id)),
     })),
 
     userId: otherId,
@@ -116,10 +116,11 @@ const formatConversation = (
       : other.fullName || other.username || "User",
 
     username: other.username || "",
-    avatar: other.avatar || "/default-avatar.svg",
-    isOnline: otherId ? isUserOnline(otherId) : false,
+    avatar: conv.isGroup ? (conv.groupAvatar || "/default-avatar.svg") : (other.avatar || "/default-avatar.svg"),
+    isOnline: otherId && other.privacySettings?.activeStatus !== false ? isUserOnline(otherId) : false,
 
     isGroup: Boolean(conv.isGroup),
+    groupAdmins: (conv.groupAdmins || []).map((id) => String(id)),
     status: conv.status || "active",
     requestedBy: conv.requestedBy ? String(conv.requestedBy) : null,
 
@@ -508,6 +509,15 @@ const markConversationRead = async (conversationId, userId) => {
       chatId: String(conversationId),
       readerId: String(userId),
     });
+    const populatedConv = await Conversation.findById(conversationId)
+      .populate("participants", "username fullName avatar isPrivate privacySettings.activeStatus")
+      .lean();
+    if (populatedConv) {
+      io.to(`user:${String(userId)}`).emit("conversation:updated", {
+        chatId: String(conversationId),
+        conversation: formatConversation(populatedConv, userId),
+      });
+    }
   }
 
   return { conversationId: String(conversationId), unreadCount: 0 };
@@ -718,18 +728,170 @@ const reportMessage = async (conversationId, messageId, userId, reason) => {
   return { reportId: String(report._id) };
 };
 
+const deleteMessageForMe = async (conversationId, messageId, userId) => {
+  const conv = await Conversation.findOne({ _id: conversationId, participants: userId }).select("_id").lean();
+  if (!conv) {
+    const err = new Error("Conversation not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  const msg = await Message.findOneAndUpdate(
+    { _id: messageId, conversationId },
+    { $addToSet: { deletedFor: userId } },
+    { returnDocument: "after" }
+  );
+  if (!msg) {
+    const err = new Error("Message not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  return { messageId: String(messageId), scope: "me" };
+};
+
+const createGroupConversation = async (creatorId, { groupName = "", participantIds = [], groupAvatar = "" } = {}) => {
+  const cleanName = String(groupName || "").trim();
+  if (!cleanName) {
+    const err = new Error("Group name is required");
+    err.statusCode = 400;
+    throw err;
+  }
+  const blockedSet = await getBlockedSet(creatorId);
+  const uniqueIds = Array.from(
+    new Set([String(creatorId), ...(participantIds || []).map((id) => String(id))])
+  ).filter((id) => mongoose.isValidObjectId(id) && !blockedSet.has(id));
+
+  if (uniqueIds.length < 2) {
+    const err = new Error("At least 2 eligible participants are required for a group");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const created = await Conversation.create({
+    participants: uniqueIds,
+    isGroup: true,
+    groupName: cleanName.slice(0, 100),
+    groupAvatar: String(groupAvatar || ""),
+    groupAdmins: [creatorId],
+    status: "active",
+  });
+
+  const populated = await Conversation.findById(created._id)
+    .populate("participants", "username fullName avatar followersCount followingCount isPrivate privacySettings.activeStatus")
+    .lean();
+
+  const io = getIO();
+  if (io) {
+    for (const pid of uniqueIds) {
+      io.to(`user:${pid}`).emit("conversation:updated", {
+        chatId: String(created._id),
+        conversation: formatConversation(populated, pid, { blockedSet }),
+      });
+    }
+  }
+
+  return formatConversation(populated, creatorId, { blockedSet });
+};
+
+const addGroupMember = async (conversationId, adminId, memberId) => {
+  if (!mongoose.isValidObjectId(conversationId) || !mongoose.isValidObjectId(memberId)) {
+    const err = new Error("Invalid conversation or member ID");
+    err.statusCode = 400;
+    throw err;
+  }
+  const conv = await Conversation.findOne({ _id: conversationId, isGroup: true, participants: adminId });
+  if (!conv) {
+    const err = new Error("Group conversation not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (!(conv.groupAdmins || []).some((id) => String(id) === String(adminId))) {
+    const err = new Error("Only group admins can add members");
+    err.statusCode = 403;
+    throw err;
+  }
+  const blockedSet = await getBlockedSet(adminId);
+  if (blockedSet.has(String(memberId))) {
+    const err = new Error("Cannot add blocked user");
+    err.statusCode = 403;
+    throw err;
+  }
+  await Conversation.updateOne({ _id: conversationId }, { $addToSet: { participants: memberId } });
+  const populated = await Conversation.findById(conversationId)
+    .populate("participants", "username fullName avatar followersCount followingCount isPrivate privacySettings.activeStatus")
+    .lean();
+  return formatConversation(populated, adminId, { blockedSet });
+};
+
+const removeGroupMember = async (conversationId, adminId, memberId) => {
+  const conv = await Conversation.findOne({ _id: conversationId, isGroup: true, participants: adminId });
+  if (!conv) {
+    const err = new Error("Group conversation not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (!(conv.groupAdmins || []).some((id) => String(id) === String(adminId))) {
+    const err = new Error("Only group admins can remove members");
+    err.statusCode = 403;
+    throw err;
+  }
+  if (String(memberId) === String(adminId)) {
+    const err = new Error("Use leave group to exit");
+    err.statusCode = 400;
+    throw err;
+  }
+  await Conversation.updateOne(
+    { _id: conversationId },
+    { $pull: { participants: memberId, groupAdmins: memberId } }
+  );
+  const populated = await Conversation.findById(conversationId)
+    .populate("participants", "username fullName avatar followersCount followingCount isPrivate privacySettings.activeStatus")
+    .lean();
+  return formatConversation(populated, adminId);
+};
+
+const leaveGroup = async (conversationId, userId) => {
+  const conv = await Conversation.findOne({ _id: conversationId, isGroup: true, participants: userId });
+  if (!conv) {
+    const err = new Error("Group conversation not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  await Conversation.updateOne(
+    { _id: conversationId },
+    { $pull: { participants: userId, groupAdmins: userId } }
+  );
+  return { left: true, conversationId: String(conversationId) };
+};
+
+const rejectMessageRequest = async (conversationId, userId) => {
+  const conv = await Conversation.findOne({ _id: conversationId, participants: userId, status: "request" });
+  if (!conv) {
+    const err = new Error("Message request not found");
+    err.statusCode = 404;
+    throw err;
+  }
+  await Conversation.updateOne({ _id: conversationId }, { $addToSet: { deletedBy: userId } });
+  return { rejected: true, conversationId: String(conversationId) };
+};
+
 module.exports = {
   getOrCreateDirectConversation,
+  createGroupConversation,
+  addGroupMember,
+  removeGroupMember,
+  leaveGroup,
   listConversations,
   getConversationWithMessages,
   sendMessage,
   markConversationRead,
   editMessage,
   unsendMessage,
+  deleteMessageForMe,
   reactToMessage,
   forwardMessage,
   toggleConversationFlag,
   acceptMessageRequest,
+  rejectMessageRequest,
   deleteConversationForUser,
   reportMessage,
 };

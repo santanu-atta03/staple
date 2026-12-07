@@ -44,9 +44,15 @@ import {
   UserX,
   UserCheck,
   Upload,
+  Accessibility,
+  Languages,
+  MessageSquare,
+  HardDrive,
 } from "lucide-react";
 import { useSocket } from "../../context/SocketContext";
 import { useAuth } from "../../context/AuthContext";
+import { usePreferences } from "../../context/PreferencesContext";
+import { SUPPORTED_LANGUAGES } from "../../i18n/translations";
 import {
   fetchSettings,
   updateSettings,
@@ -63,22 +69,29 @@ import {
   unblockUser,
   restrictUser,
   unrestrictUser,
+  muteAccount,
+  unmuteAccount,
+  fetchStorageUsage,
   submitSupportTicket,
   triggerArchiveExport,
   deactivateAccount,
   deleteAccount,
 } from "./settings.api";
 
-// Navigation section definitions
+// Navigation section definitions with search keywords
 const sections = [
-  { id: "account", label: "Account & Security", icon: ShieldCheck },
-  { id: "profile", label: "Profile & Public Info", icon: UserRound },
-  { id: "privacy", label: "Privacy & Permissions", icon: LockKeyhole },
-  { id: "notifications", label: "Notifications & Alerts", icon: Bell, badge: 4 },
-  { id: "appearance", label: "Appearance & Display", icon: Palette },
-  { id: "content", label: "Content & Feeds", icon: SlidersHorizontal },
-  { id: "friends", label: "Close Friends & Circles", icon: Users, count: 12 },
-  { id: "help", label: "Help & Guidelines", icon: CircleHelp },
+  { id: "account", label: "Account & Security", icon: ShieldCheck, keywords: "password email phone 2fa two factor sessions security deactivate delete" },
+  { id: "profile", label: "Profile & Public Info", icon: UserRound, keywords: "avatar cover bio username display name pronouns website location" },
+  { id: "privacy", label: "Privacy & Shortcuts", icon: LockKeyhole, keywords: "private account blocked restricted tagging mentions activity status" },
+  { id: "notifications", label: "Notifications & Quiet Hours", icon: Bell, badge: 4, keywords: "alerts push email quiet hours sound preview badge" },
+  { id: "appearance", label: "Appearance & Theme", icon: Palette, keywords: "dark mode light mode system theme accent color font size compact comfortable" },
+  { id: "accessibility", label: "Accessibility", icon: Accessibility, keywords: "larger text reduced motion high contrast screen reader captions keyboard" },
+  { id: "language", label: "Language & Region", icon: Languages, keywords: "language localization translation spanish french german japanese date time 24h" },
+  { id: "content", label: "Content & Feed Preferences", icon: SlidersHorizontal, keywords: "feed following chronological recommended suggested muted words hashtags muted accounts data saver" },
+  { id: "messaging", label: "Messaging Preferences", icon: MessageSquare, keywords: "messages dm read receipts typing indicators online status group invites" },
+  { id: "friends", label: "Close Friends & Circles", icon: Users, count: 12, keywords: "close friends circle stories" },
+  { id: "data", label: "Data & Storage", icon: HardDrive, keywords: "storage cache drafts export archive download data" },
+  { id: "help", label: "Help & Support", icon: CircleHelp, keywords: "help support guidelines feedback ticket" },
 ];
 
 const initialForm = {
@@ -193,6 +206,7 @@ export default function SettingsPage() {
   const navigate = useNavigate();
   const { socket } = useSocket();
   const { user: authUser, setUser, logout } = useAuth();
+  const { prefs, updatePreferences, t, formatDate } = usePreferences();
   const fileInputRef = useRef(null);
 
   const [activeSection, setActiveSection] = useState("account");
@@ -241,11 +255,27 @@ export default function SettingsPage() {
   const [newFriendHandle, setNewFriendHandle] = useState("");
   const [newFriendName, setNewFriendName] = useState("");
 
-  // Blocked & restricted users (loaded from backend)
+  // Blocked & restricted & muted accounts (loaded from backend)
   const [blockedUsers, setBlockedUsers] = useState([]);
   const [newBlockHandle, setNewBlockHandle] = useState("");
   const [restrictedUsers, setRestrictedUsers] = useState([]);
   const [newRestrictHandle, setNewRestrictHandle] = useState("");
+  const [mutedAccounts, setMutedAccounts] = useState([]);
+  const [newMuteHandle, setNewMuteHandle] = useState("");
+  const [storageStats, setStorageStats] = useState(null);
+  const [quietHours, setQuietHours] = useState({ enabled: false, start: "22:00", end: "07:00" });
+  const [feedPrefs, setFeedPrefs] = useState({
+    defaultFeed: "for-you",
+    hideSuggestedPosts: false,
+    dataSaverMode: false,
+    imageQuality: "auto",
+  });
+  const [messagingPrefs, setMessagingPrefs] = useState({
+    allowMessagesFrom: "everyone",
+    allowGroupInvites: "everyone",
+    allowMentions: "everyone",
+    typingIndicators: true,
+  });
 
   // Account lifecycle modal (Deactivate / Delete)
   const [lifecycleModal, setLifecycleModal] = useState({
@@ -350,6 +380,28 @@ export default function SettingsPage() {
             setRestrictedUsers(s.privacy.restrictedUsers);
           }
 
+          if (s.content?.mutedAccounts) {
+            setMutedAccounts(s.content.mutedAccounts);
+          }
+
+          setQuietHours({
+            enabled: Boolean(s.notifications?.quietHoursEnabled),
+            start: s.notifications?.quietHoursStart || "22:00",
+            end: s.notifications?.quietHoursEnd || "07:00",
+          });
+          setFeedPrefs({
+            defaultFeed: s.content?.defaultFeed || "for-you",
+            hideSuggestedPosts: Boolean(s.content?.hideSuggestedPosts),
+            dataSaverMode: Boolean(s.content?.dataSaverMode),
+            imageQuality: s.content?.imageQuality || "auto",
+          });
+          setMessagingPrefs({
+            allowMessagesFrom: s.privacy?.allowMessagesFrom || "everyone",
+            allowGroupInvites: s.privacy?.allowGroupInvites || "everyone",
+            allowMentions: s.privacy?.allowMentions || "everyone",
+            typingIndicators: s.privacy?.typingIndicators !== false,
+          });
+
           if (s.closeFriends) {
             setFriendsList(s.closeFriends);
           }
@@ -370,6 +422,11 @@ export default function SettingsPage() {
             showStudioSound: p.showStudioSound !== undefined ? p.showStudioSound : prev.showStudioSound,
           }));
         }
+        fetchStorageUsage()
+          .then((st) => {
+            if (st?.storage) setStorageStats(st.storage);
+          })
+          .catch(() => {});
       } catch (err) {
         console.error("Failed to load initial settings:", err);
       }
@@ -471,9 +528,14 @@ export default function SettingsPage() {
 
   const filteredSections = useMemo(
     () =>
-      sections.filter((section) =>
-        section.label.toLowerCase().includes(searchQuery.toLowerCase())
-      ),
+      sections.filter((section) => {
+        const q = searchQuery.toLowerCase().trim();
+        if (!q) return true;
+        return (
+          section.label.toLowerCase().includes(q) ||
+          (section.keywords && section.keywords.toLowerCase().includes(q))
+        );
+      }),
     [searchQuery]
   );
 
@@ -520,29 +582,58 @@ export default function SettingsPage() {
     }
   };
 
-  // Visual Theme Selector (Applies theme live)
+  // Visual Theme Selector (Applies theme live via PreferencesContext)
   const handleSelectTheme = async (themeId) => {
     updateForm("theme", themeId);
-    document.documentElement.setAttribute("data-theme", themeId);
-    if (themeId === "midnight") {
-      document.body.style.backgroundColor = "#0e0e11";
-    } else if (themeId === "sepia") {
-      document.body.style.backgroundColor = "#f4efe6";
-    } else {
-      document.body.style.backgroundColor = "#faf9f5";
-    }
     try {
-      await updateSettings({ appearance: { theme: themeId } });
-      showToast(
-        `Theme switched to ${
-          themeId === "editorial"
-            ? "Editorial Cream"
-            : themeId === "midnight"
-            ? "Studio Midnight"
-            : "35mm Analog Sepia"
-        }`
-      );
-    } catch (e) {}
+      await updatePreferences({ theme: themeId });
+      showToast(`Theme switched to ${themeId}`);
+    } catch (e) {
+      showToast("Failed to save theme preference");
+    }
+  };
+
+  const handleMuteAccount = async (e) => {
+    e.preventDefault();
+    if (!newMuteHandle.trim()) return;
+    try {
+      const res = await muteAccount(newMuteHandle.trim());
+      setMutedAccounts(res.mutedAccounts || []);
+      setNewMuteHandle("");
+      showToast(res.message || "Account muted");
+    } catch (err) {
+      showToast(err.response?.data?.message || "Could not mute account");
+    }
+  };
+
+  const handleUnmuteAccount = async (userId) => {
+    try {
+      const res = await unmuteAccount(userId);
+      setMutedAccounts(res.mutedAccounts || []);
+      showToast(res.message || "Account unmuted");
+    } catch (err) {
+      showToast(err.response?.data?.message || "Could not unmute account");
+    }
+  };
+
+  const handleClearLocalCache = async () => {
+    try {
+      const token = localStorage.getItem("staple_access_token");
+      const userJson = localStorage.getItem("staple_user");
+      const themePrefs = localStorage.getItem("staple_theme_prefs");
+      localStorage.clear();
+      sessionStorage.clear();
+      if (token) localStorage.setItem("staple_access_token", token);
+      if (userJson) localStorage.setItem("staple_user", userJson);
+      if (themePrefs) localStorage.setItem("staple_theme_prefs", themePrefs);
+      if ("caches" in window) {
+        const names = await window.caches.keys();
+        await Promise.all(names.map((n) => window.caches.delete(n)));
+      }
+      showToast("Local cache cleared without affecting your account data");
+    } catch {
+      showToast("Could not clear local cache");
+    }
   };
 
   // Save Settings Changes (From dock or manual trigger)
@@ -1486,6 +1577,84 @@ export default function SettingsPage() {
                 label="Direct Message Sound & Haptics"
                 description="Play subtle analog audio ping on incoming chat messages."
               />
+
+              <Toggle
+                checked={toggles.notificationSound !== false}
+                onChange={async (val) => {
+                  setToggles((p) => ({ ...p, notificationSound: val }));
+                  await updateSettings({ notifications: { notificationSound: val } }).catch(() => {});
+                  showToast("Notification sound updated");
+                }}
+                label="Notification Sound"
+                description="Play a gentle sound for incoming notifications."
+              />
+
+              <Toggle
+                checked={Boolean(toggles.hidePreviewContent)}
+                onChange={async (val) => {
+                  setToggles((p) => ({ ...p, hidePreviewContent: val }));
+                  await updateSettings({ notifications: { hidePreviewContent: val } }).catch(() => {});
+                  showToast("Notification preview privacy updated");
+                }}
+                label="Hide Notification Preview Content"
+                description="Mask message snippets and comment text in notification alerts."
+              />
+
+              <Toggle
+                checked={toggles.showUnreadBadge !== false}
+                onChange={async (val) => {
+                  setToggles((p) => ({ ...p, showUnreadBadge: val }));
+                  await updatePreferences({ showUnreadBadge: val }, false);
+                  await updateSettings({ notifications: { showUnreadBadge: val } }).catch(() => {});
+                  showToast("Unread badge preference updated");
+                }}
+                label="Show Unread Notification Badge"
+                description="Display unread count badges on the navigation bell."
+              />
+            </div>
+
+            {/* Quiet Hours */}
+            <div className="mt-6 rounded-3xl border border-[#ece8de] bg-[#fbfaf8] p-5 space-y-4">
+              <Toggle
+                checked={quietHours.enabled}
+                onChange={async (val) => {
+                  setQuietHours((p) => ({ ...p, enabled: val }));
+                  await updateSettings({ notifications: { quietHoursEnabled: val } }).catch(() => {});
+                  showToast(`Quiet hours ${val ? "enabled" : "disabled"}`);
+                }}
+                label="Quiet Hours"
+                description="Silence non-security notification pings during your scheduled rest window."
+              />
+              {quietHours.enabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#7d7982] mb-1">Start Time</label>
+                    <input
+                      type="time"
+                      value={quietHours.start}
+                      onChange={async (e) => {
+                        const start = e.target.value;
+                        setQuietHours((p) => ({ ...p, start }));
+                        await updateSettings({ notifications: { quietHoursStart: start } }).catch(() => {});
+                      }}
+                      className="w-full rounded-xl border border-[#ece8de] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#7d7982] mb-1">End Time</label>
+                    <input
+                      type="time"
+                      value={quietHours.end}
+                      onChange={async (e) => {
+                        const end = e.target.value;
+                        setQuietHours((p) => ({ ...p, end }));
+                        await updateSettings({ notifications: { quietHoursEnd: end } }).catch(() => {});
+                      }}
+                      className="w-full rounded-xl border border-[#ece8de] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </Card>
         );
@@ -1495,28 +1664,28 @@ export default function SettingsPage() {
           <Card className="p-6 sm:p-8">
             <SectionHeader
               eyebrow="[ 05 — Atmosphere ]"
-              title="Appearance & Display"
-              description="Customize palette themes, typographic hierarchy, and motion aesthetics."
+              title="Appearance & Theme"
+              description="Switch between Light, Dark, or System themes and customize accent color, font size, and layout density."
             />
 
             <div className="mt-6 space-y-6">
-              {/* Theme Picker with Immediate Working Theme Switch */}
+              {/* Theme Mode Picker */}
               <div>
                 <label className="mb-3 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
-                  Visual Theme Palettes
+                  Theme Mode
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {[
-                    { id: "editorial", label: "Editorial Cream", desc: "Warm newsprint & parchment", bg: "bg-[#faf9f5]" },
-                    { id: "midnight", label: "Studio Midnight", desc: "Deep onyx & high contrast", bg: "bg-[#18181b]" },
-                    { id: "sepia", label: "35mm Analog Sepia", desc: "Vintage darkroom warmth", bg: "bg-[#f4efe6]" },
+                    { id: "light", label: "Light Mode", desc: "Crisp editorial paper", bg: "bg-[#faf9f5]" },
+                    { id: "dark", label: "Dark Mode", desc: "Deep studio contrast", bg: "bg-[#141418]" },
+                    { id: "system", label: "System Default", desc: "Match OS preference", bg: "bg-gradient-to-r from-[#faf9f5] to-[#141418]" },
                   ].map((thm) => (
                     <button
                       key={thm.id}
                       type="button"
                       onClick={() => handleSelectTheme(thm.id)}
                       className={`flex flex-col text-left p-4 rounded-2xl border transition-all cursor-pointer ${
-                        form.theme === thm.id
+                        prefs.theme === thm.id
                           ? "border-black bg-[#f7f5f0] ring-2 ring-black"
                           : "border-[#ece8de] bg-white hover:border-[#cfcac1]"
                       }`}
@@ -1529,21 +1698,233 @@ export default function SettingsPage() {
                 </div>
               </div>
 
-              {/* Font Size & Motion */}
+              {/* Accent Color */}
+              <div>
+                <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                  Accent Color
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { id: "coral", label: "Coral", swatch: "#da5c40" },
+                    { id: "indigo", label: "Indigo", swatch: "#4f46e5" },
+                    { id: "emerald", label: "Emerald", swatch: "#059669" },
+                    { id: "amber", label: "Amber", swatch: "#d97706" },
+                    { id: "slate", label: "Slate", swatch: "#334155" },
+                  ].map((acc) => (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={async () => {
+                        await updatePreferences({ accentColor: acc.id });
+                        showToast(`Accent set to ${acc.label}`);
+                      }}
+                      className={`flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                        prefs.accentColor === acc.id
+                          ? "border-black bg-[#f7f5f0] ring-1 ring-black"
+                          : "border-[#ece8de] bg-white"
+                      }`}
+                    >
+                      <span className="h-3 w-3 rounded-full" style={{ backgroundColor: acc.swatch }} />
+                      <span>{acc.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Font Size & Density */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                    Text Size
+                  </label>
+                  <select
+                    value={prefs.fontSize}
+                    onChange={async (e) => {
+                      await updatePreferences({ fontSize: e.target.value, largerText: e.target.value === "large" || e.target.value === "xl" });
+                      showToast("Text size updated");
+                    }}
+                    className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-3.5 py-2.5 text-sm outline-none"
+                  >
+                    <option value="compact">Compact</option>
+                    <option value="standard">Standard (Default)</option>
+                    <option value="large">Large</option>
+                    <option value="xl">Extra Large</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                    Interface Density
+                  </label>
+                  <select
+                    value={prefs.density}
+                    onChange={async (e) => {
+                      await updatePreferences({ density: e.target.value });
+                      showToast("Layout density updated");
+                    }}
+                    className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-3.5 py-2.5 text-sm outline-none"
+                  >
+                    <option value="comfortable">Comfortable</option>
+                    <option value="compact">Compact</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Motion & Contrast */}
               <div className="divide-y divide-[#eeeae2] rounded-3xl bg-[#f7f5f0] px-4">
                 <Toggle
-                  checked={toggles.reduceAnimations}
-                  onChange={(val) => updateToggle("reduceAnimations", val)}
+                  checked={prefs.reducedMotion}
+                  onChange={async (val) => {
+                    await updatePreferences({ reducedMotion: val });
+                    showToast(`Reduced motion ${val ? "enabled" : "disabled"}`);
+                  }}
                   label="Reduce Motion Animations"
                   description="Minimize scale pops and transition durations across modal surfaces."
                 />
 
                 <Toggle
-                  checked={toggles.highContrastBorders}
-                  onChange={(val) => updateToggle("highContrastBorders", val)}
-                  label="High-Definition Card Borders"
-                  description="Enforce crisp 1px borders on artifact cards for archival clarity."
+                  checked={prefs.highContrast}
+                  onChange={async (val) => {
+                    await updatePreferences({ highContrast: val });
+                    showToast(`High contrast ${val ? "enabled" : "disabled"}`);
+                  }}
+                  label="High-Definition Card Borders & Contrast"
+                  description="Enforce crisp borders and stronger focus rings for archival clarity."
                 />
+              </div>
+            </div>
+          </Card>
+        );
+
+      case "accessibility":
+        return (
+          <Card className="p-6 sm:p-8">
+            <SectionHeader
+              eyebrow="[ 06 — Accessibility ]"
+              title="Accessibility & Experience"
+              description="Configure WCAG 2.2 AA visual, motion, caption, and keyboard navigation preferences."
+            />
+            <div className="mt-6 divide-y divide-[#eeeae2] rounded-3xl bg-[#f7f5f0] px-4">
+              <Toggle
+                checked={prefs.largerText}
+                onChange={async (val) => {
+                  await updatePreferences({ largerText: val, fontSize: val ? "large" : "standard" });
+                  showToast(`Larger text ${val ? "enabled" : "disabled"}`);
+                }}
+                label="Larger Text"
+                description="Increase base typography size across feeds, comments, and navigation."
+              />
+              <Toggle
+                checked={prefs.reducedMotion}
+                onChange={async (val) => {
+                  await updatePreferences({ reducedMotion: val });
+                  showToast(`Reduced motion ${val ? "enabled" : "disabled"}`);
+                }}
+                label="Reduce Motion"
+                description="Disable non-essential animations and transitions."
+              />
+              <Toggle
+                checked={prefs.highContrast}
+                onChange={async (val) => {
+                  await updatePreferences({ highContrast: val });
+                  showToast(`High contrast ${val ? "enabled" : "disabled"}`);
+                }}
+                label="High Contrast Mode"
+                description="Increase border definition and keyboard focus ring visibility."
+              />
+              <Toggle
+                checked={prefs.alwaysShowCaptions}
+                onChange={async (val) => {
+                  await updatePreferences({ alwaysShowCaptions: val });
+                  showToast("Video caption preference updated");
+                }}
+                label="Always Show Video Captions"
+                description="Display captions and alt-text descriptions when available."
+              />
+              <Toggle
+                checked={prefs.screenReaderHints}
+                onChange={async (val) => {
+                  await updatePreferences({ screenReaderHints: val });
+                  showToast("Screen reader announcements updated");
+                }}
+                label="Enhanced Screen Reader Announcements"
+                description="Include descriptive ARIA labels and status announcements."
+              />
+              <Toggle
+                checked={prefs.keyboardShortcuts}
+                onChange={async (val) => {
+                  await updatePreferences({ keyboardShortcuts: val });
+                  showToast("Keyboard navigation preference updated");
+                }}
+                label="Keyboard Navigation Shortcuts"
+                description="Enable quick keyboard navigation across feeds and modals."
+              />
+            </div>
+          </Card>
+        );
+
+      case "language":
+        return (
+          <Card className="p-6 sm:p-8">
+            <SectionHeader
+              eyebrow="[ 07 — Localization ]"
+              title="Language & Region"
+              description="Choose your interface language and localized date/time formatting."
+            />
+            <div className="mt-6 space-y-5">
+              <div>
+                <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                  Interface Language
+                </label>
+                <select
+                  value={prefs.language}
+                  onChange={async (e) => {
+                    await updatePreferences({ language: e.target.value });
+                    showToast("Language preference saved");
+                  }}
+                  className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-4 py-2.5 text-sm outline-none"
+                >
+                  {SUPPORTED_LANGUAGES.map((lang) => (
+                    <option key={lang.code} value={lang.code}>
+                      {lang.nativeLabel} ({lang.label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                    Date Format
+                  </label>
+                  <select
+                    value={prefs.dateFormat}
+                    onChange={async (e) => {
+                      await updatePreferences({ dateFormat: e.target.value });
+                      showToast("Date format updated");
+                    }}
+                    className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-4 py-2.5 text-sm outline-none"
+                  >
+                    <option value="auto">Automatic ({formatDate(new Date())})</option>
+                    <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                    <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                    <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                    Time Format
+                  </label>
+                  <select
+                    value={prefs.timeFormat}
+                    onChange={async (e) => {
+                      await updatePreferences({ timeFormat: e.target.value });
+                      showToast("Time format updated");
+                    }}
+                    className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-4 py-2.5 text-sm outline-none"
+                  >
+                    <option value="12h">12-hour (AM/PM)</option>
+                    <option value="24h">24-hour</option>
+                  </select>
+                </div>
               </div>
             </div>
           </Card>
@@ -1579,6 +1960,114 @@ export default function SettingsPage() {
                 label="Strict Sensitive Content Filter"
                 description="Place blur curtains over provocative or unverified community imagery."
               />
+            </div>
+
+            {/* Feed & Data Saver Controls */}
+            <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                  Default Home Feed
+                </label>
+                <select
+                  value={feedPrefs.defaultFeed}
+                  onChange={async (e) => {
+                    const defaultFeed = e.target.value;
+                    setFeedPrefs((p) => ({ ...p, defaultFeed }));
+                    await updateSettings({ content: { defaultFeed } }).catch(() => {});
+                    showToast("Default feed updated");
+                  }}
+                  className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-4 py-2.5 text-sm outline-none"
+                >
+                  <option value="for-you">Recommended (For You)</option>
+                  <option value="following">Following Only</option>
+                  <option value="chronological">Chronological</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                  Image Quality
+                </label>
+                <select
+                  value={feedPrefs.imageQuality}
+                  onChange={async (e) => {
+                    const imageQuality = e.target.value;
+                    setFeedPrefs((p) => ({ ...p, imageQuality }));
+                    await updateSettings({ content: { imageQuality } }).catch(() => {});
+                    showToast("Image quality preference updated");
+                  }}
+                  className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-4 py-2.5 text-sm outline-none"
+                >
+                  <option value="auto">Automatic</option>
+                  <option value="high">High Resolution</option>
+                  <option value="data-saver">Data Saver</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4 divide-y divide-[#eeeae2] rounded-3xl bg-[#f7f5f0] px-4">
+              <Toggle
+                checked={feedPrefs.hideSuggestedPosts}
+                onChange={async (val) => {
+                  setFeedPrefs((p) => ({ ...p, hideSuggestedPosts: val }));
+                  await updateSettings({ content: { hideSuggestedPosts: val } }).catch(() => {});
+                  showToast("Suggested posts preference updated");
+                }}
+                label="Hide Suggested Posts"
+                description="Suppress algorithmic recommendations in your feed."
+              />
+              <Toggle
+                checked={feedPrefs.dataSaverMode}
+                onChange={async (val) => {
+                  setFeedPrefs((p) => ({ ...p, dataSaverMode: val }));
+                  await updateSettings({ content: { dataSaverMode: val } }).catch(() => {});
+                  showToast(`Data-saving mode ${val ? "enabled" : "disabled"}`);
+                }}
+                label="Data-Saving Mode"
+                description="Reduce media preload and video bitrate on metered connections."
+              />
+            </div>
+
+            {/* Muted Accounts Manager */}
+            <div className="mt-6 rounded-3xl border border-[#ece8de] bg-[#fbfaf8] p-5">
+              <h3 className="text-[13.5px] font-semibold text-[#1b1c19]">Muted Accounts</h3>
+              <p className="mt-1 text-[12px] text-[#7d7982]">
+                Posts from muted accounts will be hidden from your Home feed without unfollowing or notifying them.
+              </p>
+              <form onSubmit={handleMuteAccount} className="mt-4 flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Mute username (e.g. @user)..."
+                  value={newMuteHandle}
+                  onChange={(e) => setNewMuteHandle(e.target.value)}
+                  className="min-w-0 flex-1 rounded-2xl border border-[#ece8de] bg-white px-3.5 py-2 text-[13px] outline-none focus:border-black/30"
+                />
+                <button
+                  type="submit"
+                  disabled={!newMuteHandle.trim()}
+                  className="flex items-center gap-1.5 rounded-2xl bg-black px-4 py-2 text-[12px] font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Mute</span>
+                </button>
+              </form>
+              <div className="mt-3 space-y-2">
+                {mutedAccounts.length === 0 ? (
+                  <p className="text-xs text-[#7d7982]">No muted accounts.</p>
+                ) : (
+                  mutedAccounts.map((u) => (
+                    <div key={u.id} className="flex items-center justify-between rounded-2xl border border-[#ece8de] bg-white p-3">
+                      <span className="text-xs font-semibold">@{u.username}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleUnmuteAccount(u.id)}
+                        className="rounded-full bg-[#f0eee9] px-3 py-1 text-xs font-semibold hover:bg-black hover:text-white cursor-pointer"
+                      >
+                        Unmute
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
 
             {/* Muted Words Manager with Working API */}
@@ -1622,6 +2111,136 @@ export default function SettingsPage() {
                     </button>
                   </span>
                 ))}
+              </div>
+            </div>
+          </Card>
+        );
+
+      case "messaging":
+        return (
+          <Card className="p-6 sm:p-8">
+            <SectionHeader
+              eyebrow="[ 09 — Messaging ]"
+              title="Messaging Preferences"
+              description="Control who can message or invite you, read receipts, online activity status, and typing indicators."
+            />
+            <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                  Allow Direct Messages From
+                </label>
+                <select
+                  value={messagingPrefs.allowMessagesFrom}
+                  onChange={async (e) => {
+                    const allowMessagesFrom = e.target.value;
+                    setMessagingPrefs((p) => ({ ...p, allowMessagesFrom }));
+                    await updateSettings({ privacy: { allowMessagesFrom } }).catch(() => {});
+                    showToast("Message permissions updated");
+                  }}
+                  className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-4 py-2.5 text-sm outline-none"
+                >
+                  <option value="everyone">Everyone</option>
+                  <option value="followers">Followers Only</option>
+                  <option value="nobody">Nobody</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-2 block text-[11.5px] font-semibold uppercase tracking-wider text-[#7d7982]">
+                  Group Invitations
+                </label>
+                <select
+                  value={messagingPrefs.allowGroupInvites}
+                  onChange={async (e) => {
+                    const allowGroupInvites = e.target.value;
+                    setMessagingPrefs((p) => ({ ...p, allowGroupInvites }));
+                    await updateSettings({ privacy: { allowGroupInvites } }).catch(() => {});
+                    showToast("Group invitation policy updated");
+                  }}
+                  className="w-full rounded-2xl border border-[#ece8de] bg-[#f4f2ee] px-4 py-2.5 text-sm outline-none"
+                >
+                  <option value="everyone">Everyone</option>
+                  <option value="followers">Followers Only</option>
+                  <option value="nobody">Nobody</option>
+                </select>
+              </div>
+            </div>
+            <div className="mt-4 divide-y divide-[#eeeae2] rounded-3xl bg-[#f7f5f0] px-4">
+              <Toggle
+                checked={toggles.readReceipts}
+                onChange={(val) => updateToggle("readReceipts", val)}
+                label="Read Receipts"
+                description="Let participants see when you have read their messages."
+              />
+              <Toggle
+                checked={toggles.activeStatus}
+                onChange={(val) => updateToggle("activeStatus", val)}
+                label="Show Online Activity Status"
+                description="Allow mutuals and chat participants to see when you are active."
+              />
+              <Toggle
+                checked={messagingPrefs.typingIndicators}
+                onChange={async (val) => {
+                  setMessagingPrefs((p) => ({ ...p, typingIndicators: val }));
+                  await updateSettings({ privacy: { typingIndicators: val } }).catch(() => {});
+                  showToast("Typing indicator preference updated");
+                }}
+                label="Typing Indicators"
+                description="Show when you are typing in active conversations."
+              />
+            </div>
+          </Card>
+        );
+
+      case "data":
+        return (
+          <Card className="p-6 sm:p-8">
+            <SectionHeader
+              eyebrow="[ 10 — Data & Storage ]"
+              title="Data & Storage Management"
+              description="Inspect your account storage usage, clear local browser caches safely, or export your personal data."
+            />
+            <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {[
+                { label: "Published Posts", value: storageStats?.postsCount ?? "—" },
+                { label: "Drafts", value: storageStats?.draftsCount ?? "—" },
+                { label: "Media Posts", value: storageStats?.mediaPostsCount ?? "—" },
+                { label: "Bookmarks", value: storageStats?.bookmarksCount ?? "—" },
+                { label: "Archived", value: storageStats?.archivedCount ?? "—" },
+                { label: "Active Sessions", value: storageStats?.activeSessionsCount ?? sessions.length },
+              ].map((item) => (
+                <div key={item.label} className="rounded-2xl border border-[#ece8de] bg-[#fbfaf8] p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7d7982]">{item.label}</p>
+                  <p className="mt-1 text-xl font-bold text-[#1b1c19]">{item.value}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-6 space-y-3">
+              <div className="flex items-center justify-between rounded-2xl border border-[#ece8de] bg-[#fbfaf8] p-4">
+                <div>
+                  <h4 className="text-[13.5px] font-semibold text-[#1b1c19]">Clear Local Application Cache</h4>
+                  <p className="text-[11.5px] text-[#7d7982]">Clears local browser caches while keeping your server-side posts and settings intact.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClearLocalCache}
+                  className="rounded-full border border-[#ece8de] bg-white px-4 py-2 text-xs font-semibold hover:bg-[#f2efe8] cursor-pointer shrink-0"
+                >
+                  Clear Cache
+                </button>
+              </div>
+              <div className="flex items-center justify-between rounded-2xl border border-[#ece8de] bg-[#fbfaf8] p-4">
+                <div>
+                  <h4 className="text-[13.5px] font-semibold text-[#1b1c19]">Download Personal Data Export</h4>
+                  <p className="text-[11.5px] text-[#7d7982]">Generate an authenticated JSON archive of your profile and activity stats.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportArchive}
+                  className="rounded-full bg-black px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-800 cursor-pointer shrink-0"
+                >
+                  Export Data
+                </button>
               </div>
             </div>
           </Card>

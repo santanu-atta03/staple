@@ -47,11 +47,27 @@ const createStory = async (req, res, next) => {
       hiddenFrom: hiddenFrom || [],
     });
 
-    // Emit socket event
+    // Emit privacy-scoped socket event (to owner + authorized followers, never global broadcast for private/CF)
     try {
       const { getIO } = require("../../config/socket");
+      const Follow = require("../follows/follow.model");
+      const CloseFriend = require("./close-friend.model");
       const io = getIO();
-      if (io) io.emit("story:new", { authorId: uid(req).toString() });
+      if (io) {
+        const authorIdStr = uid(req).toString();
+        io.to(`user:${authorIdStr}`).emit("story:new", { authorId: authorIdStr });
+        if ((audience || "followers") === "close_friends") {
+          const cfs = await CloseFriend.find({ ownerId: authorIdStr }).select("friendId").lean();
+          cfs.forEach((cf) => io.to(`user:${cf.friendId.toString()}`).emit("story:new", { authorId: authorIdStr }));
+        } else {
+          const hiddenSet = new Set((hiddenFrom || []).map((id) => id.toString()));
+          const followers = await Follow.find({ followingId: authorIdStr }).select("followerId").lean();
+          followers.forEach((f) => {
+            const fid = f.followerId.toString();
+            if (!hiddenSet.has(fid)) io.to(`user:${fid}`).emit("story:new", { authorId: authorIdStr });
+          });
+        }
+      }
     } catch {}
 
     res.status(201).json({ success: true, story });
@@ -205,6 +221,53 @@ const toggleCloseFriend = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
+const getStoryArchive = async (req, res, next) => {
+  try {
+    const result = await storyService.getStoryArchive(uid(req), {
+      page: req.query.page,
+      limit: req.query.limit,
+    });
+    res.json({ success: true, ...result });
+  } catch (err) { next(err); }
+};
+
+const restoreArchivedStory = async (req, res, next) => {
+  try {
+    const story = await storyService.restoreArchivedStory(req.params.storyId, uid(req));
+    res.json({ success: true, story });
+  } catch (err) { next(err); }
+};
+
+const deleteArchivedStory = async (req, res, next) => {
+  try {
+    await storyService.deleteArchivedStory(req.params.storyId, uid(req));
+    res.json({ success: true, deleted: true });
+  } catch (err) { next(err); }
+};
+
+const submitStickerResponse = async (req, res, next) => {
+  try {
+    const response = await storyService.submitStickerResponse(
+      req.params.storyId,
+      req.params.stickerId,
+      uid(req),
+      { value: req.body?.value }
+    );
+    res.status(201).json({ success: true, response });
+  } catch (err) { next(err); }
+};
+
+const getStickerResults = async (req, res, next) => {
+  try {
+    const results = await storyService.getStickerResults(
+      req.params.storyId,
+      req.params.stickerId,
+      uid(req)
+    );
+    res.json({ success: true, ...results });
+  } catch (err) { next(err); }
+};
+
 module.exports = {
   getStoriesTray,
   getMyStories,
@@ -225,4 +288,9 @@ module.exports = {
   deleteHighlight,
   getCloseFriends,
   toggleCloseFriend,
+  getStoryArchive,
+  restoreArchivedStory,
+  deleteArchivedStory,
+  submitStickerResponse,
+  getStickerResults,
 };

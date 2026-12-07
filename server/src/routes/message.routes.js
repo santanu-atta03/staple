@@ -74,28 +74,51 @@ router.post("/notes/:id/reply", async (req, res, next) => {
   }
 });
 
-// GET People for '+' New Message modal (includes followed users, shows existing conversation status)
+// GET People for '+' New Message modal (includes followed users, shows existing conversation status, enforces allowMessagesFrom)
 router.get("/people", async (req, res, next) => {
   try {
     const query = String(req.query.q || "").trim();
     const viewerId = req.user.id;
-    const { people } = await searchService.searchPeople(query, viewerId, { page: 1, limit: 30 });
+    const Follow = require("../modules/follows/follow.model");
 
-    const existingConvs = await Conversation.find({ participants: viewerId, isGroup: false })
-      .select("_id participants")
-      .lean();
+    const [{ people }, existingConvs, followersOfViewer] = await Promise.all([
+      searchService.searchPeople(query, viewerId, {
+        page: 1,
+        limit: 40,
+        includeMessagingPolicy: true,
+      }),
+      Conversation.find({ participants: viewerId, isGroup: false })
+        .select("_id participants")
+        .lean(),
+      Follow.find({ followingId: viewerId }).select("followerId").lean(),
+    ]);
+
     const convByUser = new Map();
     existingConvs.forEach((c) => {
       const other = (c.participants || []).find((p) => String(p) !== String(viewerId));
       if (other) convByUser.set(String(other), String(c._id));
     });
+    const followerSet = new Set(followersOfViewer.map((f) => String(f.followerId)));
+
+    const eligible = people
+      .filter((p) => {
+        const hasConv = convByUser.has(String(p.id));
+        if (hasConv) return true; // Existing conversations remain discoverable
+        if (p.allowMessagesFrom === "nobody") return false;
+        if (p.allowMessagesFrom === "followers") {
+          // Target allows messages from their followers (viewer follows target) or mutuals
+          return p.isFollowing || followerSet.has(String(p.id));
+        }
+        return true;
+      })
+      .map(({ allowMessagesFrom, ...rest }) => ({
+        ...rest,
+        existingConversationId: convByUser.get(String(rest.id)) || null,
+      }));
 
     return res.json({
       success: true,
-      people: people.map((p) => ({
-        ...p,
-        existingConversationId: convByUser.get(String(p.id)) || null,
-      })),
+      people: eligible,
     });
   } catch (error) {
     return next(error);
@@ -125,6 +148,51 @@ router.post("/conversations", async (req, res, next) => {
     const targetUserId = req.body?.userId || req.body?.recipientId;
     const conversation = await messageService.getOrCreateDirectConversation(currentUserId, targetUserId);
     return res.status(201).json({ success: true, conversation });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// POST Create Group Conversation
+router.post("/conversations/group", async (req, res, next) => {
+  try {
+    const conversation = await messageService.createGroupConversation(req.user.id, req.body || {});
+    return res.status(201).json({ success: true, conversation });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// POST Add Member to Group
+router.post("/conversations/:id/members", async (req, res, next) => {
+  try {
+    const memberId = req.body?.userId || req.body?.memberId;
+    const conversation = await messageService.addGroupMember(req.params.id, req.user.id, memberId);
+    return res.json({ success: true, conversation });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// DELETE Remove Member from Group
+router.delete("/conversations/:id/members/:memberId", async (req, res, next) => {
+  try {
+    const conversation = await messageService.removeGroupMember(
+      req.params.id,
+      req.user.id,
+      req.params.memberId
+    );
+    return res.json({ success: true, conversation });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// POST Leave Group
+router.post("/conversations/:id/leave", async (req, res, next) => {
+  try {
+    const result = await messageService.leaveGroup(req.params.id, req.user.id);
+    return res.json({ success: true, ...result });
   } catch (error) {
     return next(error);
   }
@@ -170,6 +238,16 @@ router.post("/conversations/:id/read", async (req, res, next) => {
 router.post("/conversations/:id/accept", async (req, res, next) => {
   try {
     const result = await messageService.acceptMessageRequest(req.params.id, req.user.id);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST Reject Message Request
+router.post("/conversations/:id/reject", async (req, res, next) => {
+  try {
+    const result = await messageService.rejectMessageRequest(req.params.id, req.user.id);
     res.json({ success: true, ...result });
   } catch (err) {
     next(err);
@@ -333,14 +411,21 @@ router.post("/conversations/:id/messages/:messageId/report", async (req, res, ne
   }
 });
 
-// DELETE Unsend Message
+// DELETE Unsend Message (or delete for self via ?scope=me)
 router.delete("/conversations/:id/messages/:messageId", async (req, res, next) => {
   try {
-    const result = await messageService.unsendMessage(
-      req.params.id,
-      req.params.messageId,
-      req.user.id
-    );
+    const result =
+      req.query.scope === "me"
+        ? await messageService.deleteMessageForMe(
+            req.params.id,
+            req.params.messageId,
+            req.user.id
+          )
+        : await messageService.unsendMessage(
+            req.params.id,
+            req.params.messageId,
+            req.user.id
+          );
     res.json({ success: true, ...result });
   } catch (err) {
     next(err);

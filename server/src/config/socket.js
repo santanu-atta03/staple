@@ -54,11 +54,12 @@ const initSocket = (httpServer) => {
           _id: decoded.sub,
           isActive: true,
           emailVerified: true,
-        }).select("_id"),
+        }).select("_id privacySettings.activeStatus"),
       ]);
       if (!session || !user) return next(new Error("Session expired"));
 
       socket.userId = user._id.toString();
+      socket.showActiveStatus = user.privacySettings?.activeStatus !== false;
       return next();
     } catch (error) {
       return next(new Error("Invalid or expired authentication token"));
@@ -69,11 +70,13 @@ const initSocket = (httpServer) => {
     const uid = String(socket.userId);
     socket.join(`user:${uid}`);
 
-    if (!onlineUsers.has(uid)) onlineUsers.set(uid, new Set());
-    const wasOffline = onlineUsers.get(uid).size === 0;
-    onlineUsers.get(uid).add(socket.id);
-    if (wasOffline) {
-      io.emit("user:online", { userId: uid });
+    if (socket.showActiveStatus !== false) {
+      if (!onlineUsers.has(uid)) onlineUsers.set(uid, new Set());
+      const wasOffline = onlineUsers.get(uid).size === 0;
+      onlineUsers.get(uid).add(socket.id);
+      if (wasOffline) {
+        io.emit("user:online", { userId: uid });
+      }
     }
 
     socket.on("post:join", async (postId) => {

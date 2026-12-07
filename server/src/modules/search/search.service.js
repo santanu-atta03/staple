@@ -16,6 +16,46 @@ const normalizeHashtag = (raw = "") =>
     .toLowerCase()
     .replace(/[^a-z0-9_]/g, "");
 
+const editDistance = (a = "", b = "") => {
+  const s = String(a).toLowerCase();
+  const t = String(b).toLowerCase();
+  if (s === t) return 0;
+  if (!s.length) return t.length;
+  if (!t.length) return s.length;
+  const dp = Array.from({ length: s.length + 1 }, (_, i) => i);
+  for (let j = 1; j <= t.length; j += 1) {
+    let prev = dp[0];
+    dp[0] = j;
+    for (let i = 1; i <= s.length; i += 1) {
+      const tmp = dp[i];
+      dp[i] = s[i - 1] === t[j - 1] ? prev : 1 + Math.min(prev, dp[i], dp[i - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[s.length];
+};
+
+const scorePersonMatch = (user, cleanQ, isFollowing) => {
+  if (!cleanQ) return (isFollowing ? 100 : 0) + Math.log1p(user.followersCount || 0) * 10;
+  const qLower = cleanQ.toLowerCase();
+  const uname = (user.username || "").toLowerCase();
+  const fname = (user.fullName || "").toLowerCase();
+  let score = 0;
+  if (uname === qLower) score += 1000;
+  else if (fname === qLower) score += 700;
+  else if (uname.startsWith(qLower)) score += 400;
+  else if (fname.startsWith(qLower)) score += 250;
+  else if (uname.includes(qLower)) score += 150;
+  else if (fname.includes(qLower)) score += 100;
+  else {
+    const dist = Math.min(editDistance(uname, qLower), fname ? editDistance(fname, qLower) : 99);
+    score += Math.max(0, 60 - dist * 20);
+  }
+  if (isFollowing) score += 80;
+  score += Math.log1p(user.followersCount || 0) * 8;
+  return score;
+};
+
 const getBlockedUserIds = async (viewerId) => {
   if (!viewerId || !mongoose.isValidObjectId(viewerId)) return [];
   const blocks = await Block.find({
@@ -33,8 +73,13 @@ const getBlockedUserIds = async (viewerId) => {
  * Search registered users by username or fullName (case-insensitive, partial match).
  * NEVER excludes already-followed users. Excludes self, blocked, suspended, and unverified/inactive users.
  */
-const searchPeople = async (query, viewerId = null, { page = 1, limit = 20 } = {}) => {
+const searchPeople = async (
+  query,
+  viewerId = null,
+  { page = 1, limit = 20, filter: relationFilter = "all", includeMessagingPolicy = false } = {}
+) => {
   const q = String(query || "").trim();
+  const cleanQ = q.replace(/^@+/, "");
   const safePage = Math.max(1, parseInt(page, 10) || 1);
   const safeLimit = Math.min(Math.max(1, parseInt(limit, 10) || 20), 40);
   const skip = (safePage - 1) * safeLimit;
@@ -45,16 +90,31 @@ const searchPeople = async (query, viewerId = null, { page = 1, limit = 20 } = {
     excludedIds.push(viewerId.toString());
   }
 
-  const filter = {
+  let relationUserIds = null;
+  if (viewerId && mongoose.isValidObjectId(viewerId) && (relationFilter === "following" || relationFilter === "followers")) {
+    const relDocs =
+      relationFilter === "following"
+        ? await Follow.find({ followerId: viewerId }).select("followingId").lean()
+        : await Follow.find({ followingId: viewerId }).select("followerId").lean();
+    relationUserIds = relDocs.map((d) =>
+      relationFilter === "following" ? d.followingId : d.followerId
+    );
+    if (!relationUserIds.length) {
+      return { people: [], page: safePage, limit: safeLimit, totalCount: 0, hasMore: false };
+    }
+  }
+
+  const baseFilter = {
     isActive: true,
     isSuspended: { $ne: true },
     deletedAt: null,
     emailVerified: true,
     ...(excludedIds.length ? { _id: { $nin: excludedIds } } : {}),
+    ...(relationUserIds ? { _id: { $in: relationUserIds, ...(excludedIds.length ? { $nin: excludedIds } : {}) } } : {}),
   };
 
-  if (q.length > 0) {
-    const cleanQ = q.replace(/^@+/, "");
+  const filter = { ...baseFilter };
+  if (cleanQ.length > 0) {
     const escaped = escapeRegex(cleanQ);
     filter.$or = [
       { username: { $regex: escaped, $options: "i" } },
@@ -62,15 +122,51 @@ const searchPeople = async (query, viewerId = null, { page = 1, limit = 20 } = {
     ];
   }
 
-  const [users, totalCount] = await Promise.all([
-    User.find(filter)
-      .select("_id username fullName avatar bio followersCount isPrivate emailVerified")
-      .sort(q.length > 0 ? { followersCount: -1, username: 1 } : { followersCount: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(safeLimit)
-      .lean(),
-    User.countDocuments(filter),
-  ]);
+  const selectFields = includeMessagingPolicy
+    ? "_id username fullName avatar bio followersCount isPrivate emailVerified privacySettings.allowMessagesFrom"
+    : "_id username fullName avatar bio followersCount isPrivate emailVerified";
+
+  let users = await User.find(filter)
+    .select(selectFields)
+    .sort(cleanQ.length > 0 ? { followersCount: -1, username: 1 } : { followersCount: -1, createdAt: -1 })
+    .limit(100)
+    .lean();
+
+  // Typo-tolerant fallback if query >= 3 chars and exact/substring matches are sparse
+  if (cleanQ.length >= 3 && users.length < 5) {
+    const firstChar = escapeRegex(cleanQ[0]);
+    const fallbackUsers = await User.find({
+      ...baseFilter,
+      _id: { $nin: [...excludedIds, ...users.map((u) => u._id)] },
+      $or: [
+        { username: { $regex: `^${firstChar}`, $options: "i" } },
+        { fullName: { $regex: `^${firstChar}`, $options: "i" } },
+      ],
+    })
+      .select(selectFields)
+      .limit(50)
+      .lean();
+
+    const fuzzyMatches = fallbackUsers.filter((u) => {
+      const uPrefix = (u.username || "").slice(0, cleanQ.length);
+      const uDist = Math.min(
+        editDistance(u.username || "", cleanQ),
+        editDistance(uPrefix, cleanQ)
+      );
+      const nameTokens = String(u.fullName || "")
+        .split(/\s+/)
+        .filter(Boolean);
+      const fDist = nameTokens.length
+        ? Math.min(
+            ...nameTokens.map((tok) =>
+              Math.min(editDistance(tok, cleanQ), editDistance(tok.slice(0, cleanQ.length), cleanQ))
+            )
+          )
+        : 99;
+      return Math.min(uDist, fDist) <= 2;
+    });
+    users = [...users, ...fuzzyMatches];
+  }
 
   const userIds = users.map((u) => u._id);
   let followingSet = new Set();
@@ -93,7 +189,17 @@ const searchPeople = async (query, viewerId = null, { page = 1, limit = 20 } = {
     requestedSet = new Set(requests.map((r) => r.targetId.toString()));
   }
 
-  const people = users.map((u) => {
+  // Rank exact username/name matches ahead of popularity
+  users.sort((a, b) => {
+    const scoreB = scorePersonMatch(b, cleanQ, followingSet.has(b._id.toString()));
+    const scoreA = scorePersonMatch(a, cleanQ, followingSet.has(a._id.toString()));
+    return scoreB - scoreA;
+  });
+
+  const totalCount = users.length;
+  const pagedUsers = users.slice(skip, skip + safeLimit);
+
+  const people = pagedUsers.map((u) => {
     const uid = u._id.toString();
     const isFollowing = followingSet.has(uid);
     const isRequested = !isFollowing && requestedSet.has(uid);
@@ -111,8 +217,10 @@ const searchPeople = async (query, viewerId = null, { page = 1, limit = 20 } = {
       isFollowing,
       isRequested,
       followStatus: isFollowing ? "following" : isRequested ? "requested" : "follow",
-
       subtitle: `@${u.username}`,
+      ...(includeMessagingPolicy
+        ? { allowMessagesFrom: u.privacySettings?.allowMessagesFrom || "everyone" }
+        : {}),
     };
   });
 
@@ -121,7 +229,7 @@ const searchPeople = async (query, viewerId = null, { page = 1, limit = 20 } = {
     page: safePage,
     limit: safeLimit,
     totalCount,
-    hasMore: skip + users.length < totalCount,
+    hasMore: skip + pagedUsers.length < totalCount,
   };
 };
 

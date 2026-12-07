@@ -5,7 +5,7 @@ import {
   Pause, Play, Volume2, VolumeX, Eye, MoreHorizontal,
   Sparkles, Users, MessageCircle,
 } from "lucide-react";
-import { markStoryViewed, deleteStory, reactToStory, unreactToStory, replyToStory, fetchStoryViewers } from "../stories/story.api";
+import { markStoryViewed, deleteStory, reactToStory, unreactToStory, replyToStory, fetchStoryViewers, submitStickerResponse, fetchStickerResults } from "../stories/story.api";
 
 const SLIDE_DURATION = 5000; // ms per image slide
 const EMOJI_QUICK = ["❤️", "😂", "🔥", "😮", "👏", "💯"];
@@ -154,6 +154,32 @@ export default function StoryViewerModal({
     else vid.play().catch(() => {});
     vid.muted = isMuted;
   }, [isPaused, isMuted, slideIdx, trayIdx]);
+
+  // Pause when tab/window is backgrounded
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) setIsPaused(true);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // Keyboard navigation
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "Escape") onClose?.();
+      else if (e.key === "ArrowRight") goNext();
+      else if (e.key === "ArrowLeft") goPrev();
+      else if (e.key === " ") {
+        e.preventDefault();
+        setIsPaused((p) => !p);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   // Record view
   useEffect(() => {
@@ -336,6 +362,40 @@ export default function StoryViewerModal({
           {/* Sticker overlay for media */}
           {!isTextStory && sticker && (
             <span className="absolute bottom-16 left-1/2 -translate-x-1/2 text-4xl pointer-events-none">{sticker}</span>
+          )}
+
+          {/* Interactive Stickers (Poll / Question / Quiz / Emoji Slider) */}
+          {Array.isArray(activeSlide?.interactiveStickers) && activeSlide.interactiveStickers.length > 0 && (
+            <div
+              className="absolute inset-x-4 bottom-14 z-20 space-y-2"
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {activeSlide.interactiveStickers.map((st) => (
+                <div key={st.stickerId} className="rounded-2xl bg-black/75 p-3 text-white backdrop-blur-md border border-white/15">
+                  <p className="text-xs font-bold mb-2">{st.question || "Interactive Sticker"}</p>
+                  {(st.type === "poll" || st.type === "quiz") && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(st.options || []).map((opt, oIdx) => (
+                        <button
+                          key={oIdx}
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await submitStickerResponse(currentStory._id || currentStory.id, st.stickerId, oIdx);
+                              await fetchStickerResults(currentStory._id || currentStory.id, st.stickerId);
+                            } catch {}
+                          }}
+                          className="rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-left transition"
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
 
           {/* Caption overlay */}

@@ -38,9 +38,15 @@ app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
-// Static uploads serving
+// Static uploads serving with browser/CDN cache headers
 const path = require("path");
-app.use("/uploads", express.static(path.join(__dirname, "../../client/public/uploads")));
+app.use(
+  "/uploads",
+  express.static(path.join(__dirname, "../../client/public/uploads"), {
+    maxAge: "7d",
+    etag: true,
+  })
+);
 
 // Root Health
 app.get("/", (req, res) => {

@@ -8,6 +8,12 @@ const ALLOWED_MIME_TYPES = new Set([
   "video/mp4",
   "video/webm",
   "video/quicktime",
+  "audio/webm",
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/wav",
+  "audio/mp4",
 ]);
 
 const storage = multer.memoryStorage();
@@ -16,7 +22,9 @@ const fileFilter = (req, file, cb) => {
   if (ALLOWED_MIME_TYPES.has(file.mimetype)) {
     cb(null, true);
   } else {
-    const err = new Error("Unsupported file format. Allowed: JPEG, PNG, WebP, GIF, MP4, WebM, MOV.");
+    const err = new Error(
+      "Unsupported file format. Allowed: JPEG, PNG, WebP, GIF, MP4, WebM, MOV, and audio (WebM/OGG/MP3/WAV)."
+    );
     err.statusCode = 400;
     cb(err, false);
   }
@@ -36,11 +44,23 @@ const hasValidMagicBytes = (buffer, mimetype) => {
   if (mimetype === "image/webp") {
     return buffer.slice(0, 4).toString("ascii") === "RIFF" && buffer.slice(8, 12).toString("ascii") === "WEBP";
   }
-  if (mimetype === "video/mp4" || mimetype === "video/quicktime") {
+  if (mimetype === "video/mp4" || mimetype === "video/quicktime" || mimetype === "audio/mp4") {
     return buffer.slice(4, 8).toString("ascii") === "ftyp";
   }
-  if (mimetype === "video/webm") {
+  if (mimetype === "video/webm" || mimetype === "audio/webm") {
     return buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+  }
+  if (mimetype === "audio/ogg") {
+    return buffer.slice(0, 4).toString("ascii") === "OggS";
+  }
+  if (mimetype === "audio/wav") {
+    return buffer.slice(0, 4).toString("ascii") === "RIFF" && buffer.slice(8, 12).toString("ascii") === "WAVE";
+  }
+  if (mimetype === "audio/mpeg" || mimetype === "audio/mp3") {
+    return (
+      buffer.slice(0, 3).toString("ascii") === "ID3" ||
+      (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)
+    );
   }
   return false;
 };

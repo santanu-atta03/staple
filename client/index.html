@@ -8,6 +8,36 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
     <title>Staple</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem("staple_theme_prefs");
+          if (!raw) return;
+          var p = JSON.parse(raw);
+          var root = document.documentElement;
+          var theme = p.theme || "light";
+          var resolved =
+            theme === "system"
+              ? window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light"
+              : theme === "dark"
+              ? "dark"
+              : "light";
+          root.setAttribute("data-theme", resolved);
+          if (resolved === "dark") root.classList.add("dark");
+          else root.classList.remove("dark");
+          if (p.accentColor) root.setAttribute("data-accent", p.accentColor);
+          if (p.highContrast) root.setAttribute("data-contrast", "high");
+          if (p.reducedMotion) root.setAttribute("data-motion", "reduced");
+          if (p.largerText || p.fontSize === "large" || p.fontSize === "xl") {
+            root.setAttribute("data-text-scale", p.fontSize === "xl" ? "xl" : "large");
+          }
+          if (p.density) root.setAttribute("data-density", p.density);
+          if (p.language) root.setAttribute("lang", p.language);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

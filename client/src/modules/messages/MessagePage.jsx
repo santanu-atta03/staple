@@ -119,13 +119,35 @@ export default function MessagePage() {
     window.scrollTo(0, 0);
   }, []);
 
+  const mergeMessageLists = (existingMsgs = [], incomingMsgs = []) => {
+    const byKey = new Map();
+    for (const m of incomingMsgs || []) {
+      byKey.set(m.id, m);
+    }
+    for (const m of existingMsgs || []) {
+      const hasById = byKey.has(m.id);
+      const hasByTemp =
+        m.clientTempId &&
+        Array.from(byKey.values()).some((inc) => inc.clientTempId === m.clientTempId);
+      if (!hasById && !hasByTemp) {
+        byKey.set(m.id, m);
+      }
+    }
+    return Array.from(byKey.values()).sort(
+      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+    );
+  };
+
   const mergeConversationsPreservingMessages = (prevList, incomingList) => {
     const prevById = new Map((prevList || []).map((c) => [c.id, c]));
     return (incomingList || []).map((c) => {
       const existing = prevById.get(c.id);
-      return existing && Array.isArray(existing.messages) && !Array.isArray(c.messages)
-        ? { ...c, messages: existing.messages }
-        : c;
+      if (existing && Array.isArray(existing.messages)) {
+        return Array.isArray(c.messages)
+          ? { ...c, messages: mergeMessageLists(existing.messages, c.messages) }
+          : { ...c, messages: existing.messages };
+      }
+      return c;
     });
   };
 
@@ -162,7 +184,16 @@ export default function MessagePage() {
         setConversations((prev) => {
           const exists = prev.some((c) => c.id === conv.id);
           return exists
-            ? prev.map((c) => (c.id === conv.id ? { ...c, ...conv, unreadCount: 0 } : c))
+            ? prev.map((c) =>
+                c.id === conv.id
+                  ? {
+                      ...c,
+                      ...conv,
+                      unreadCount: 0,
+                      messages: mergeMessageLists(c.messages || [], conv.messages || []),
+                    }
+                  : c
+              )
             : [{ ...conv, unreadCount: 0 }, ...prev];
         });
         markConversationRead(activeContactId).catch(() => {});
@@ -326,12 +357,55 @@ export default function MessagePage() {
       }
     };
 
+    const handleConversationUpdated = ({ chatId, conversation }) => {
+      if (!conversation) return;
+      setConversations((prev) => {
+        const exists = prev.some((c) => c.id === chatId);
+        if (!exists) {
+          return [conversation, ...prev];
+        }
+        const updated = prev.map((c) => {
+          if (c.id !== chatId) return c;
+          return {
+            ...c,
+            ...conversation,
+            unreadCount: chatId === activeContactId ? 0 : conversation.unreadCount,
+            messages: c.messages, // Never wipe existing loaded messages
+          };
+        });
+        return updated;
+      });
+    };
+
+    const handleReconnect = () => {
+      if (activeContactId) {
+        socket.emit("chat:join", activeContactId);
+        fetchConversation(activeContactId)
+          .then((conv) => {
+            if (!conv) return;
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === conv.id
+                  ? { ...c, ...conv, messages: mergeMessageLists(c.messages || [], conv.messages || []) }
+                  : c
+              )
+            );
+          })
+          .catch(() => {});
+      }
+      fetchConversations(searchQuery, activeTab)
+        .then((data) => setConversations((prev) => mergeConversationsPreservingMessages(prev, data)))
+        .catch(() => {});
+    };
+
     socket.on("message:received", handleMessageReceived);
     socket.on("message:read", handleMessageRead);
     socket.on("message:edited", handleMessageEdited);
     socket.on("message:liked", handleMessageLiked);
     socket.on("message:reacted", handleMessageReacted);
     socket.on("message:unsent", handleMessageUnsent);
+    socket.on("conversation:updated", handleConversationUpdated);
+    socket.on("connect", handleReconnect);
     socket.on("typing:start", handleTypingStart);
     socket.on("typing:stop", handleTypingStop);
     socket.on("notes:updated", handleNotesUpdated);
@@ -346,6 +420,8 @@ export default function MessagePage() {
       socket.off("message:liked", handleMessageLiked);
       socket.off("message:reacted", handleMessageReacted);
       socket.off("message:unsent", handleMessageUnsent);
+      socket.off("conversation:updated", handleConversationUpdated);
+      socket.off("connect", handleReconnect);
       socket.off("typing:start", handleTypingStart);
       socket.off("typing:stop", handleTypingStop);
       socket.off("notes:updated", handleNotesUpdated);

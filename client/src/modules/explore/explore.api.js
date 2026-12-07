@@ -1,10 +1,11 @@
 import api from "../../api/axios";
 
-// Fetch Explore Feed (Supports category, view, search query, sorting, pagination)
+// Fetch Explore Feed (Supports category, view, search query, location, sorting, pagination)
 export const fetchExploreFeedPage = async ({
   category = "for-you",
   view = "all",
   q = "",
+  location = "",
   sort = "trending",
   page = 1,
   limit = 24,
@@ -13,6 +14,7 @@ export const fetchExploreFeedPage = async ({
     category,
     view,
     q,
+    location,
     sort,
     page: String(page),
     limit: String(limit),
@@ -24,6 +26,23 @@ export const fetchExploreFeedPage = async ({
     hasMore: Boolean(data.hasMore),
     page: data.page || page,
   };
+};
+
+export const fetchExploreTopics = async () => {
+  const { data } = await api.get("/explore/topics");
+  return data.topics || [];
+};
+
+export const fetchHashtagDetail = async (tag, { page = 1, limit = 20, sort = "trending" } = {}) => {
+  const { data } = await api.get(`/explore/hashtags/${encodeURIComponent(tag)}`, {
+    params: { page, limit, sort },
+  });
+  return data;
+};
+
+export const submitExploreFeedback = async ({ action, postId, creatorId, tag }) => {
+  const { data } = await api.post("/explore/feedback", { action, postId, creatorId, tag });
+  return data;
 };
 
 export const fetchExploreFeed = async (params = {}) => {

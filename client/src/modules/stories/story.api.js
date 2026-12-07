@@ -105,3 +105,30 @@ export const toggleCloseFriend = async (userId) => {
   const { data } = await api.post(`/stories/close-friends/${userId}`);
   return data;
 };
+
+// ─── Private Story Archive ────────────────────────────────────────────────────
+export const fetchStoryArchive = async (page = 1, limit = 24) => {
+  const { data } = await api.get(`/stories/archive?page=${page}&limit=${limit}`);
+  return data;
+};
+
+export const restoreArchivedStory = async (storyId) => {
+  const { data } = await api.post(`/stories/archive/${storyId}/restore`);
+  return data.story;
+};
+
+export const deleteArchivedStory = async (storyId) => {
+  const { data } = await api.delete(`/stories/archive/${storyId}`);
+  return data;
+};
+
+// ─── Interactive Stickers ─────────────────────────────────────────────────────
+export const submitStickerResponse = async (storyId, stickerId, value) => {
+  const { data } = await api.post(`/stories/${storyId}/stickers/${stickerId}/responses`, { value });
+  return data.response;
+};
+
+export const fetchStickerResults = async (storyId, stickerId) => {
+  const { data } = await api.get(`/stories/${storyId}/stickers/${stickerId}/results`);
+  return data;
+};

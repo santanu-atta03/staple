@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const Story = require("./story.model");
 const StoryView = require("./story-view.model");
 const StoryReaction = require("./story-reaction.model");
+const StoryStickerResponse = require("./story-sticker-response.model");
 const Highlight = require("./highlight.model");
 const CloseFriend = require("./close-friend.model");
 const Follow = require("../follows/follow.model");
@@ -10,8 +11,11 @@ const User = require("../users/user.model");
 const notifService = require("../notifications/notification.service");
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-const now = () => new Date();
-const activeFilter = { expiresAt: { $gt: now() }, isActive: true };
+const getActiveFilter = () => ({
+  expiresAt: { $gt: new Date() },
+  isActive: true,
+  isArchived: { $ne: true },
+});
 
 const getBlockedIds = async (userId) => {
   const blocks = await Block.find({
@@ -91,7 +95,7 @@ const getStoriesTray = async (viewerId) => {
   // Fetch all active stories from these authors
   const stories = await Story.find({
     authorId: { $in: authorIds },
-    ...activeFilter,
+    ...getActiveFilter(),
   })
     .sort({ createdAt: -1 })
     .populate("authorId", "username fullName avatar isPrivate")
@@ -169,7 +173,7 @@ const getStory = async (storyId, viewerId) => {
   if (!mongoose.isValidObjectId(storyId)) {
     const err = new Error("Invalid story id"); err.statusCode = 400; throw err;
   }
-  const story = await Story.findOne({ _id: storyId, ...activeFilter })
+  const story = await Story.findOne({ _id: storyId, ...getActiveFilter() })
     .populate("authorId", "username fullName avatar isPrivate")
     .lean();
   if (!story) {
@@ -202,7 +206,7 @@ const getStory = async (storyId, viewerId) => {
 const recordView = async (storyId, viewerId, slideIndex = 0) => {
   if (!mongoose.isValidObjectId(storyId)) return null;
 
-  const story = await Story.findOne({ _id: storyId, ...activeFilter })
+  const story = await Story.findOne({ _id: storyId, ...getActiveFilter() })
     .select("authorId")
     .lean();
   if (!story) return null;
@@ -257,7 +261,7 @@ const reactToStory = async (storyId, actorId, emoji = "❤️") => {
   if (!mongoose.isValidObjectId(storyId)) {
     const err = new Error("Invalid story id"); err.statusCode = 400; throw err;
   }
-  const story = await Story.findOne({ _id: storyId, ...activeFilter })
+  const story = await Story.findOne({ _id: storyId, ...getActiveFilter() })
     .select("authorId allowReplies")
     .lean();
   if (!story) { const err = new Error("Story not found"); err.statusCode = 404; throw err; }
@@ -290,17 +294,30 @@ const removeReaction = async (storyId, actorId) => {
 
 // ─── Reply to story (via messaging) ──────────────────────────────────────────
 const replyToStory = async (storyId, senderId, text) => {
-  const story = await Story.findOne({ _id: storyId })
-    .select("authorId allowReplies slides")
+  const story = await Story.findOne({ _id: storyId, ...getActiveFilter() })
+    .select("authorId audience hiddenFrom allowReplies slides")
     .lean();
-  if (!story) { const err = new Error("Story not found"); err.statusCode = 404; throw err; }
+  if (!story) { const err = new Error("Story not found or expired"); err.statusCode = 404; throw err; }
+
+  const authorIdStr = story.authorId.toString();
+  const senderIdStr = senderId.toString();
+
+  if (authorIdStr !== senderIdStr) {
+    if ((story.hiddenFrom || []).some((id) => id.toString() === senderIdStr)) {
+      const err = new Error("Story not found"); err.statusCode = 404; throw err;
+    }
+    if (story.audience === "close_friends") {
+      const isCF = await CloseFriend.exists({ ownerId: authorIdStr, friendId: senderIdStr });
+      if (!isCF) { const err = new Error("Story not found"); err.statusCode = 404; throw err; }
+    }
+  }
 
   if (story.allowReplies === "none") {
     const err = new Error("Replies are disabled for this story"); err.statusCode = 403; throw err;
   }
   if (story.allowReplies === "followers") {
     const isFollowing = await Follow.exists({ followerId: senderId, followingId: story.authorId });
-    if (!isFollowing && story.authorId.toString() !== senderId.toString()) {
+    if (!isFollowing && authorIdStr !== senderIdStr) {
       const err = new Error("Only followers can reply to this story"); err.statusCode = 403; throw err;
     }
   }
@@ -318,7 +335,7 @@ const replyToStory = async (storyId, senderId, text) => {
   const messageService = require("../messages/message.service");
   const coverMedia = story.slides?.[0]?.mediaUrl || null;
   const result = await messageService.getOrCreateDirectConversation(story.authorId, senderId);
-  const convId = result._id || result.conversationId;
+  const convId = result.id || result._id || result.conversationId;
 
   const { message } = await messageService.sendMessage(convId, senderId, {
     text: `↩️ Replied to your story: ${text}`,
@@ -327,7 +344,7 @@ const replyToStory = async (storyId, senderId, text) => {
   });
 
   // Notify story author
-  if (story.authorId.toString() !== senderId.toString()) {
+  if (authorIdStr !== senderIdStr) {
     await notifService.createNotification({
       recipientId: story.authorId,
       actorId: senderId,
@@ -375,6 +392,22 @@ const getHighlightStories = async (highlightId, viewerId) => {
     })
     .lean();
   if (!highlight) { const err = new Error("Highlight not found"); err.statusCode = 404; throw err; }
+
+  const ownerIdStr = highlight.ownerId.toString();
+  const viewerIdStr = viewerId ? viewerId.toString() : "";
+  if (viewerIdStr && ownerIdStr !== viewerIdStr) {
+    const blockedIds = await getBlockedIds(viewerIdStr);
+    if (blockedIds.has(ownerIdStr)) {
+      const err = new Error("Highlight not found"); err.statusCode = 404; throw err;
+    }
+    const owner = await User.findById(ownerIdStr).select("isPrivate").lean();
+    if (owner?.isPrivate) {
+      const isFollowing = await Follow.exists({ followerId: viewerIdStr, followingId: ownerIdStr });
+      if (!isFollowing) {
+        const err = new Error("Highlight not found"); err.statusCode = 404; throw err;
+      }
+    }
+  }
 
   return highlight;
 };
@@ -447,13 +480,177 @@ const toggleCloseFriend = async (ownerId, friendId) => {
 
 // ─── My active stories ────────────────────────────────────────────────────────
 const getMyStories = async (userId) => {
-  const stories = await Story.find({ authorId: userId, ...activeFilter })
+  const stories = await Story.find({ authorId: userId, ...getActiveFilter() })
     .sort({ createdAt: -1 })
     .lean();
   const viewCounts = await Promise.all(
     stories.map((s) => StoryView.countDocuments({ storyId: s._id }))
   );
   return stories.map((s, i) => ({ ...s, viewCount: viewCounts[i] }));
+};
+
+// ─── Private Story Archive (owner-only) ───────────────────────────────────────
+const getStoryArchive = async (userId, { page = 1, limit = 24 } = {}) => {
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 24));
+  const skip = (safePage - 1) * safeLimit;
+  const filter = {
+    authorId: userId,
+    isActive: true,
+    $or: [{ expiresAt: { $lte: new Date() } }, { isArchived: true }],
+  };
+  const [stories, total] = await Promise.all([
+    Story.find(filter).sort({ createdAt: -1 }).skip(skip).limit(safeLimit).lean(),
+    Story.countDocuments(filter),
+  ]);
+  return {
+    stories,
+    total,
+    page: safePage,
+    hasMore: skip + stories.length < total,
+  };
+};
+
+const restoreArchivedStory = async (storyId, userId) => {
+  if (!mongoose.isValidObjectId(storyId)) {
+    const err = new Error("Invalid story id"); err.statusCode = 400; throw err;
+  }
+  const story = await Story.findOneAndUpdate(
+    { _id: storyId, authorId: userId, isActive: true },
+    {
+      $set: {
+        isArchived: false,
+        archivedAt: null,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    },
+    { new: true }
+  ).lean();
+  if (!story) {
+    const err = new Error("Archived story not found"); err.statusCode = 404; throw err;
+  }
+  return story;
+};
+
+const deleteArchivedStory = async (storyId, userId) => {
+  return deleteStory(storyId, userId);
+};
+
+// ─── Interactive Stickers ─────────────────────────────────────────────────────
+const submitStickerResponse = async (storyId, stickerId, userId, { value }) => {
+  const story = await getStory(storyId, userId);
+  let targetSticker = null;
+  for (const slide of story.slides || []) {
+    const found = (slide.interactiveStickers || []).find((s) => s.stickerId === stickerId);
+    if (found) {
+      targetSticker = found;
+      break;
+    }
+  }
+  if (!targetSticker) {
+    const err = new Error("Sticker not found on this story"); err.statusCode = 404; throw err;
+  }
+
+  if (targetSticker.type === "poll" || targetSticker.type === "quiz") {
+    const idx = Number(value);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= (targetSticker.options || []).length) {
+      const err = new Error("Invalid option index"); err.statusCode = 400; throw err;
+    }
+    const existing = await StoryStickerResponse.findOne({ storyId, stickerId, userId }).lean();
+    if (existing) {
+      const err = new Error("You have already voted on this sticker"); err.statusCode = 409; throw err;
+    }
+  } else if (targetSticker.type === "emoji_slider") {
+    const num = Number(value);
+    if (Number.isNaN(num) || num < 0 || num > 100) {
+      const err = new Error("Slider value must be between 0 and 100"); err.statusCode = 400; throw err;
+    }
+  } else if (targetSticker.type === "question") {
+    if (!String(value || "").trim()) {
+      const err = new Error("Response text is required"); err.statusCode = 400; throw err;
+    }
+  }
+
+  const doc = await StoryStickerResponse.findOneAndUpdate(
+    { storyId, stickerId, userId },
+    { $set: { type: targetSticker.type, value } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  ).lean();
+
+  const authorIdStr = (story.authorId?._id || story.authorId).toString();
+  if (authorIdStr !== userId.toString()) {
+    await notifService.createNotification({
+      recipientId: authorIdStr,
+      actorId: userId,
+      type: "LIKE",
+      entityId: storyId,
+      meta: { stickerType: targetSticker.type, context: "story_sticker" },
+    }).catch(() => {});
+  }
+
+  return doc;
+};
+
+const getStickerResults = async (storyId, stickerId, viewerId) => {
+  const story = await getStory(storyId, viewerId);
+  let targetSticker = null;
+  for (const slide of story.slides || []) {
+    const found = (slide.interactiveStickers || []).find((s) => s.stickerId === stickerId);
+    if (found) {
+      targetSticker = found;
+      break;
+    }
+  }
+  if (!targetSticker) {
+    const err = new Error("Sticker not found"); err.statusCode = 404; throw err;
+  }
+
+  const responses = await StoryStickerResponse.find({ storyId, stickerId })
+    .populate("userId", "username fullName avatar")
+    .lean();
+
+  const isOwner = (story.authorId?._id || story.authorId).toString() === viewerId.toString();
+
+  if (targetSticker.type === "poll" || targetSticker.type === "quiz") {
+    const counts = (targetSticker.options || []).map(() => 0);
+    let myVote = null;
+    for (const r of responses) {
+      const idx = Number(r.value);
+      if (idx >= 0 && idx < counts.length) counts[idx] += 1;
+      if (r.userId?._id?.toString() === viewerId.toString()) myVote = idx;
+    }
+    return {
+      type: targetSticker.type,
+      totalVotes: responses.length,
+      counts,
+      myVote,
+      correctIndex: targetSticker.type === "quiz" ? targetSticker.correctIndex : null,
+    };
+  }
+
+  if (targetSticker.type === "emoji_slider") {
+    const sum = responses.reduce((acc, r) => acc + (Number(r.value) || 0), 0);
+    return {
+      type: "emoji_slider",
+      totalResponses: responses.length,
+      average: responses.length ? Math.round(sum / responses.length) : 0,
+    };
+  }
+
+  return {
+    type: "question",
+    totalResponses: responses.length,
+    responses: isOwner
+      ? responses.map((r) => ({
+          id: r._id.toString(),
+          value: r.value,
+          user: r.userId
+            ? { username: r.userId.username, fullName: r.userId.fullName, avatar: r.userId.avatar }
+            : null,
+          createdAt: r.createdAt,
+        }))
+      : [],
+  };
 };
 
 module.exports = {
@@ -476,4 +673,9 @@ module.exports = {
   getCloseFriends,
   toggleCloseFriend,
   getMyStories,
+  getStoryArchive,
+  restoreArchivedStory,
+  deleteArchivedStory,
+  submitStickerResponse,
+  getStickerResults,
 };

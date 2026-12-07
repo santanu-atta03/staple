@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { createStory } from "../stories/story.api";
 import { uploadMediaFiles } from "./home.api";
+import ImageEditorModal from "../../components/ImageEditorModal";
 
 const AUDIENCE_OPTIONS = [
   { value: "followers", label: "Followers", icon: <Users className="w-4 h-4" /> },
@@ -61,6 +62,15 @@ function SlidePreview({ slide, isActive, onClick, onRemove, index }) {
       >
         <X className="w-2.5 h-2.5" />
       </button>
+      <ImageEditorModal
+        isOpen={editingImage && activeSlide?.mediaType === "image"}
+        imageUrl={activeSlide?.previewUrl || ""}
+        onClose={() => setEditingImage(false)}
+        onSave={async (editedFile) => {
+          updateSlide("file", editedFile);
+          updateSlide("previewUrl", URL.createObjectURL(editedFile));
+        }}
+      />
     </div>
   );
 }
@@ -73,6 +83,8 @@ export default function StoryUploadModal({ isOpen, onClose, onStoryCreated, curr
   const [audience, setAudience] = useState("followers");
   const [allowReplies, setAllowReplies] = useState("everyone");
   const [showSettings, setShowSettings] = useState(false);
+  const [editingImage, setEditingImage] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState("");
   const fileInputRef = useRef(null);
   const textInputRef = useRef(null);
 
@@ -290,11 +302,20 @@ export default function StoryUploadModal({ isOpen, onClose, onStoryCreated, curr
                       loop
                     />
                   ) : (
-                    <img
-                      src={activeSlide.previewUrl}
-                      alt="Preview"
-                      className="w-full h-full object-contain"
-                    />
+                    <div className="relative w-full h-full flex items-center justify-center">
+                      <img
+                        src={activeSlide.previewUrl}
+                        alt="Preview"
+                        className="w-full h-full object-contain"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setEditingImage(true)}
+                        className="absolute bottom-3 right-3 rounded-full bg-black/75 px-3 py-1.5 text-xs font-semibold text-white hover:bg-black"
+                      >
+                        Crop / Edit
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -358,6 +379,38 @@ export default function StoryUploadModal({ isOpen, onClose, onStoryCreated, curr
                       maxLength={100}
                       className="flex-1 border border-[#e8e2d9] rounded-xl px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#1863dc]"
                     />
+                  </div>
+
+                  {/* Quick Interactive Poll Sticker */}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={pollQuestion}
+                      onChange={(e) => setPollQuestion(e.target.value)}
+                      placeholder="Optional poll question (Yes / No)…"
+                      maxLength={120}
+                      className="flex-1 border border-[#e8e2d9] rounded-xl px-3 py-1.5 text-xs focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={!pollQuestion.trim()}
+                      onClick={() => {
+                        const existing = activeSlide.interactiveStickers || [];
+                        updateSlide("interactiveStickers", [
+                          ...existing,
+                          {
+                            stickerId: `poll_${Date.now()}`,
+                            type: "poll",
+                            question: pollQuestion.trim(),
+                            options: ["Yes", "No"],
+                          },
+                        ]);
+                        setPollQuestion("");
+                      }}
+                      className="rounded-xl bg-[#f0ece6] px-3 py-1.5 text-xs font-semibold hover:bg-[#e4ded4] disabled:opacity-40"
+                    >
+                      + Poll
+                    </button>
                   </div>
                 </div>
               </div>
@@ -436,6 +489,15 @@ export default function StoryUploadModal({ isOpen, onClose, onStoryCreated, curr
           </button>
         </div>
       </div>
+      <ImageEditorModal
+        isOpen={editingImage && activeSlide?.mediaType === "image"}
+        imageUrl={activeSlide?.previewUrl || ""}
+        onClose={() => setEditingImage(false)}
+        onSave={async (editedFile) => {
+          updateSlide("file", editedFile);
+          updateSlide("previewUrl", URL.createObjectURL(editedFile));
+        }}
+      />
     </div>
   );
 }

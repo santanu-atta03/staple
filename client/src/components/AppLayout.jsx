@@ -16,12 +16,14 @@ import {
   Shield,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { usePreferences } from "../context/PreferencesContext";
 import { useSocket } from "../context/SocketContext";
 import BrandMark from "./BrandMark";
 import GlobalPostModal from "./GlobalPostModal";
 
 export default function AppLayout() {
   const { user, logout } = useAuth();
+  const { t, prefs } = usePreferences();
   const { unreadCount } = useSocket();
   const location = useLocation();
   const navigate = useNavigate();
@@ -89,15 +91,15 @@ export default function AppLayout() {
   };
 
   const isAdmin = (Array.isArray(user?.adminRoles) && user.adminRoles.length > 0) || user?.role === "admin";
-  const adminNavItem = isAdmin ? { to: "/admin", label: "Admin", icon: Shield } : null;
+  const adminNavItem = isAdmin ? { to: "/admin", label: t("nav.admin", "Admin"), icon: Shield } : null;
   const navItems = [
-    { to: "/", label: "Home", icon: Home, exact: true },
-    { to: "/explore", label: "Explore", icon: Compass },
-    { to: "/notifications", label: "Notifications", icon: Bell },
-    { to: "/messages", label: "Messages", icon: MessageSquare },
-    { to: "/bookmarks", label: "Bookmarks", icon: Bookmark },
-    { to: `/u/${userHandle}`, label: "Profile", icon: User },
-    { to: "/settings", label: "Settings", icon: Settings },
+    { to: "/", label: t("nav.home", "Home"), icon: Home, exact: true },
+    { to: "/explore", label: t("nav.explore", "Explore"), icon: Compass },
+    { to: "/notifications", label: t("nav.notifications", "Notifications"), icon: Bell },
+    { to: "/messages", label: t("nav.messages", "Messages"), icon: MessageSquare },
+    { to: "/bookmarks", label: t("nav.bookmarks", "Bookmarks"), icon: Bookmark },
+    { to: `/u/${userHandle}`, label: t("nav.profile", "Profile"), icon: User },
+    { to: "/settings", label: t("nav.settings", "Settings"), icon: Settings },
     ...(adminNavItem ? [adminNavItem] : []),
   ];
 
@@ -107,6 +109,9 @@ export default function AppLayout() {
         isFixedLayout ? "lg:h-screen lg:overflow-hidden" : "overflow-x-hidden"
       }`}
     >
+      <a href="#main-content" className="skip-to-content">
+        {t("nav.skipToContent", "Skip to main content")}
+      </a>
       {/* Mobile Top Header matching mobile reference exactly */}
       <header className="sticky top-0 z-40 flex h-14 w-full items-center justify-between border-b border-[#ece8de] bg-[#fbf9f4]/95 px-3 sm:px-4 backdrop-blur-md lg:hidden">
         <NavLink to="/" className="flex items-center shrink-0">
@@ -214,7 +219,7 @@ export default function AppLayout() {
                 className="flex w-full items-center justify-center gap-2 rounded-full bg-black py-3 px-5 text-[14px] font-semibold text-white shadow-xs transition hover:bg-neutral-800 active:scale-[0.98]"
               >
                 <Plus className="h-4 w-4 stroke-[2.5]" />
-                <span>Create Post</span>
+                <span>{t("nav.createPost", "Create Post")}</span>
               </button>
             </div>
           </div>
@@ -305,7 +310,9 @@ export default function AppLayout() {
 
         {/* Center & Right Column Shell */}
         <main
-          className={`min-w-0 max-w-full w-full flex-1 ${
+          id="main-content"
+          tabIndex={-1}
+          className={`min-w-0 max-w-full w-full flex-1 outline-none ${
             isFixedLayout
               ? "lg:h-screen lg:overflow-hidden pb-20 lg:pb-0"
               : "pb-20 lg:pb-10"
@@ -316,10 +323,11 @@ export default function AppLayout() {
       </div>
 
       {/* Mobile Bottom Navigation matching mobile reference */}
-      <nav className="fixed bottom-0 inset-x-0 z-40 flex items-center justify-around border-t border-[#ece8de] bg-[#fbf9f4]/95 py-2 backdrop-blur-md lg:hidden">
+      <nav aria-label="Mobile navigation" className="fixed bottom-0 inset-x-0 z-40 flex items-center justify-around border-t border-[#ece8de] bg-[#fbf9f4]/95 py-2 backdrop-blur-md lg:hidden">
         {/* Home */}
         <NavLink
           to="/"
+          aria-label={t("nav.home", "Home")}
           className={({ isActive }) =>
             `p-2 transition ${isActive ? "text-black" : "text-neutral-500 hover:text-black"}`
           }
@@ -330,6 +338,7 @@ export default function AppLayout() {
         {/* Explore */}
         <NavLink
           to="/explore"
+          aria-label={t("nav.explore", "Explore")}
           className={({ isActive }) =>
             `p-2 transition ${isActive ? "text-black" : "text-neutral-500 hover:text-black"}`
           }
@@ -340,6 +349,7 @@ export default function AppLayout() {
         {/* Center Create (+) button */}
         <button
           type="button"
+          aria-label={t("nav.createPost", "Create Post")}
           onClick={handleOpenCreatePost}
           className="flex h-11 w-11 items-center justify-center rounded-full bg-black text-white shadow-md active:scale-95 transition"
         >
@@ -349,12 +359,13 @@ export default function AppLayout() {
         {/* Notifications */}
         <NavLink
           to="/notifications"
+          aria-label={t("nav.notifications", "Notifications")}
           className={({ isActive }) =>
             `relative p-2 transition ${isActive ? "text-black" : "text-neutral-500 hover:text-black"}`
           }
         >
           <Bell className="h-6 w-6 stroke-[2]" />
-          {unreadCount > 0 && (
+          {unreadCount > 0 && prefs?.showUnreadBadge !== false && (
             <span className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#da5c40] px-1 text-[10px] font-bold text-white">
               {unreadCount > 99 ? "99+" : unreadCount}
             </span>
@@ -364,6 +375,7 @@ export default function AppLayout() {
         {/* Messages */}
         <NavLink
           to="/messages"
+          aria-label={t("nav.messages", "Messages")}
           className={({ isActive }) =>
             `p-2 transition ${isActive ? "text-black" : "text-neutral-500 hover:text-black"}`
           }

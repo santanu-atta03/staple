@@ -148,6 +148,40 @@ export const toggleBlockConversation = async (id) => {
   return data;
 };
 
+export const createGroupConversation = async ({ groupName, participantIds, groupAvatar = "" }) => {
+  const { data } = await api.post("/messages/conversations/group", {
+    groupName,
+    participantIds,
+    groupAvatar,
+  });
+  return data.conversation;
+};
+
+export const addGroupMember = async (conversationId, userId) => {
+  const { data } = await api.post(`/messages/conversations/${conversationId}/members`, { userId });
+  return data.conversation;
+};
+
+export const removeGroupMember = async (conversationId, memberId) => {
+  const { data } = await api.delete(`/messages/conversations/${conversationId}/members/${memberId}`);
+  return data.conversation;
+};
+
+export const leaveGroup = async (conversationId) => {
+  const { data } = await api.post(`/messages/conversations/${conversationId}/leave`);
+  return data;
+};
+
+export const rejectMessageRequest = async (id) => {
+  const { data } = await api.post(`/messages/conversations/${id}/reject`);
+  return data;
+};
+
+export const deleteMessageForMe = async (chatId, messageId) => {
+  const { data } = await api.delete(`/messages/conversations/${chatId}/messages/${messageId}?scope=me`);
+  return data;
+};
+
 // Create new conversation
 export const createConversation = async (userData) => {
   const { data } = await api.post("/messages/conversations", userData);

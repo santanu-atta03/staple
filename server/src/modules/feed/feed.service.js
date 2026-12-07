@@ -51,8 +51,8 @@ const getRankedHomeFeed = async (userId, { tab = "for-you", q = "", page = 1, li
   const safePage = Math.max(1, Number(page) || 1);
   const safeLimit = Math.min(30, Math.max(1, Number(limit) || 12));
 
-  // 1. Load user's social graph, blocks, and interaction signals in parallel
-  const [followingDocs, blockDocs, recentLikes, recentBookmarks] = await Promise.all([
+  // 1. Load user's social graph, blocks, content preferences, and interaction signals in parallel
+  const [followingDocs, blockDocs, recentLikes, recentBookmarks, viewerPrefsDoc] = await Promise.all([
     viewerId && mongoose.isValidObjectId(viewerId)
       ? Follow.find({ followerId: viewerId }).select("followingId").lean()
       : [],
@@ -67,7 +67,21 @@ const getRankedHomeFeed = async (userId, { tab = "for-you", q = "", page = 1, li
     viewerId && mongoose.isValidObjectId(viewerId)
       ? Bookmark.find({ userId: viewerId }).sort({ createdAt: -1 }).limit(20).select("postId").lean()
       : [],
+    viewerId && mongoose.isValidObjectId(viewerId)
+      ? User.findById(viewerId).select("contentSettings").lean()
+      : null,
   ]);
+
+  const viewerContentSettings = viewerPrefsDoc?.contentSettings || {};
+  const mutedWords = Array.isArray(viewerContentSettings.mutedWords)
+    ? viewerContentSettings.mutedWords.map((w) => String(w).toLowerCase()).filter(Boolean)
+    : [];
+  const mutedAccountSet = new Set(
+    (viewerContentSettings.mutedAccounts || []).map((id) => id.toString())
+  );
+  const hiddenPostSet = new Set(
+    (viewerContentSettings.hiddenPostIds || []).map((id) => id.toString())
+  );
 
   const followingIds = followingDocs.map((d) => d.followingId.toString());
   const followingSet = new Set(followingIds);
@@ -100,19 +114,26 @@ const getRankedHomeFeed = async (userId, { tab = "for-you", q = "", page = 1, li
     isArchived: { $ne: true },
   };
 
-  if (blockedSet.size > 0) {
-    query.authorId = { $nin: Array.from(blockedSet) };
+  if (blockedSet.size > 0 || mutedAccountSet.size > 0) {
+    query.authorId = { $nin: Array.from(new Set([...blockedSet, ...mutedAccountSet])) };
+  }
+
+  if (hiddenPostSet.size > 0) {
+    query._id = { $nin: Array.from(hiddenPostSet) };
   }
 
   if (tab === "following") {
     const allowedAuthors = viewerId ? [viewerId, ...followingIds] : [];
-    const filtered = allowedAuthors.filter((id) => !blockedSet.has(id));
+    const filtered = allowedAuthors.filter((id) => !blockedSet.has(id) && !mutedAccountSet.has(id));
     if (!filtered.length) {
       return { posts: [], hasMore: false, page: safePage };
     }
     query.authorId = { $in: filtered };
   } else if (tab === "recommended") {
-    const excluded = new Set([...blockedSet, ...(viewerId ? [viewerId] : []), ...followingIds]);
+    if (viewerContentSettings.hideSuggestedPosts) {
+      return { posts: [], hasMore: false, page: safePage };
+    }
+    const excluded = new Set([...blockedSet, ...mutedAccountSet, ...(viewerId ? [viewerId] : []), ...followingIds]);
     query.authorId = { $nin: Array.from(excluded) };
     query.$or = [{ visibility: "public" }, { visibility: { $exists: false } }];
   }
@@ -137,11 +158,15 @@ const getRankedHomeFeed = async (userId, { tab = "for-you", q = "", page = 1, li
     .populate("authorId", "username fullName avatar isPrivate isActive isSuspended deletedAt emailVerified")
     .lean();
 
-  // Filter strictly by author status, privacy, and visibility
+  // Filter strictly by author status, privacy, muted words, and visibility
   const eligible = [];
   for (const post of candidates) {
     const author = post.authorId;
     if (!author || author.deletedAt || author.isSuspended || author.isActive === false) continue;
+    if (mutedWords.length > 0) {
+      const text = `${post.content || ""} ${(post.tags || []).join(" ")}`.toLowerCase();
+      if (mutedWords.some((w) => text.includes(w))) continue;
+    }
     if (await canViewPost(post, viewerId)) {
       eligible.push(post);
     }

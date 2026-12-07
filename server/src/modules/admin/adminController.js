@@ -10,6 +10,8 @@ const User = require('../users/user.model');
 const Post = require('../posts/post.model');
 const Comment = require('../comments/comment.model');
 const Story = require('../stories/story.model');
+const Like = require('../likes/like.model');
+const Conversation = require('../messages/conversation.model');
 const Report = require('../users/report.model');
 const AdminActionLog = require('./adminActionLog.model');
 const PlatformSettings = require('./platformSettings.model');
@@ -23,6 +25,11 @@ const VALID_ADMIN_ROLES = ['SuperAdmin', 'Admin', 'Moderator', 'Support', 'Analy
 
 const ok = (res, data, status = 200) => res.status(status).json({ success: true, ...data });
 const fail = (res, message, status = 500) => res.status(status).json({ success: false, message });
+const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const canViewEmail = (user) => {
+  const roles = user?.adminRoles || [];
+  return roles.includes('SuperAdmin') || roles.includes('Admin');
+};
 
 /** Build a date range filter from query params */
 function buildDateFilter(query) {
@@ -116,22 +123,30 @@ const overview = async (req, res) => {
 
     const [
       totalUsers,
+      activeUsers,
       suspendedUsers,
       newUsers,
       totalPosts,
       activePosts,
+      totalStories,
       activeStories,
       totalComments,
+      totalLikes,
+      totalConversations,
       totalReports,
       pendingReports,
     ] = await Promise.all([
       User.countDocuments({}),
+      User.countDocuments({ isActive: true, isSuspended: { $ne: true }, deletedAt: null }),
       User.countDocuments({ isSuspended: true }),
       User.countDocuments({ createdAt: { $gte: dateFrom } }),
       Post.countDocuments({}),
       Post.countDocuments({ isDeleted: { $ne: true } }),
+      Story.countDocuments({}),
       Story.countDocuments({ isActive: true }),
       Comment.countDocuments({ isDeleted: { $ne: true } }),
+      Like.countDocuments({}),
+      Conversation.countDocuments({}),
       Report.countDocuments({}),
       Report.countDocuments({ status: 'open' }),
     ]);
@@ -139,12 +154,16 @@ const overview = async (req, res) => {
     return ok(res, {
       data: {
         totalUsers,
+        activeUsers,
         suspendedUsers,
         newUsers,
         totalPosts,
         activePosts,
+        totalStories,
         activeStories,
         totalComments,
+        totalLikes,
+        totalConversations,
         totalReports,
         pendingReports,
       },
@@ -178,8 +197,10 @@ const getUsers = async (req, res) => {
     const filter = {};
 
     if (search) {
-      const regex = new RegExp(search, 'i');
-      filter.$or = [{ username: regex }, { fullName: regex }, { email: regex }];
+      const regex = new RegExp(escapeRegex(search), 'i');
+      filter.$or = canViewEmail(req.user)
+        ? [{ username: regex }, { fullName: regex }, { email: regex }]
+        : [{ username: regex }, { fullName: regex }];
     }
 
     if (status === 'suspended') {
@@ -197,9 +218,13 @@ const getUsers = async (req, res) => {
 
     const sort = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };
 
+    const userFields = canViewEmail(req.user)
+      ? '_id username fullName avatar email role adminRoles isSuspended isActive createdAt lastLoginAt'
+      : '_id username fullName avatar role adminRoles isSuspended isActive createdAt lastLoginAt';
+
     const [users, total] = await Promise.all([
       User.find(filter)
-        .select('_id username fullName avatar email role adminRoles isSuspended isActive createdAt lastLoginAt')
+        .select(userFields)
         .sort(sort)
         .skip(skip)
         .limit(limitNum)
@@ -228,9 +253,13 @@ const getUser = async (req, res) => {
 
     const Follow = require('../follows/follow.model');
 
+    const excludeFields = canViewEmail(req.user)
+      ? '-passwordHash -googleSubject -appleSubject'
+      : '-passwordHash -googleSubject -appleSubject -email';
+
     const [user, postCount, followerCount, followingCount] = await Promise.all([
       User.findById(userId)
-        .select('-passwordHash -googleSubject -appleSubject')
+        .select(excludeFields)
         .lean(),
       Post.countDocuments({ authorId: userId, isDeleted: { $ne: true } }),
       Follow.countDocuments({ followingId: userId }),
@@ -393,7 +422,7 @@ const getPosts = async (req, res) => {
 
     const filter = {};
     if (search) {
-      filter.content = new RegExp(search, 'i');
+      filter.content = new RegExp(escapeRegex(search), 'i');
     }
     if (status === 'deleted') {
       filter.isDeleted = true;
@@ -488,7 +517,7 @@ const getComments = async (req, res) => {
     const skip = (pageNum - 1) * limitNum;
 
     const filter = {};
-    if (search) filter.content = new RegExp(search, 'i');
+    if (search) filter.content = new RegExp(escapeRegex(search), 'i');
     if (status === 'deleted') filter.isDeleted = true;
     else if (status === 'active') filter.isDeleted = { $ne: true };
     else if (status === 'hidden') filter.isHidden = true;

@@ -220,3 +220,162 @@
 - **`client/src/modules/settings/settings.api.js`:** Fixed broken `axios.*` calls (replaced with `api.*`) and added `restrictUser` / `unrestrictUser`.
 - **`client/src/modules/settings/SettingsPage.jsx`:** Removed hardcoded mock `blockedUsers`/`friendsList`/`sessions` defaults; fixed session rendering (`current`, `ipAddress`, `lastActiveAt`); fixed `handlePasswordSubmit` error handling; replaced `window.prompt` deactivate/delete flows with accessible confirmation modals; added Restricted Accounts management and granular Notification Preferences toggles.
 - **`client/src/modules/users/ProfilePage.jsx`, `EditProfileModal.jsx`, `FollowersModal.jsx`, `profile.api.js`:** Added upload progress bar for avatar/cover uploads, paginated Followers/Following modal with "Load more" and "Requested" state, Restrict/Unrestrict menu option, blocked-user banner with quick Unblock, and native `navigator.share` + DM profile sharing.
+
+---
+
+## 7. PROMPT 14 - Admin Dashboard & Platform Management System (Completed 2026-12-07)
+
+### Database & Model Upgrades
+| File | Changes |
+|---|---|
+| server/src/modules/users/user.model.js | Added dminRoles array (SuperAdmin, Admin, Moderator, Support, AnalyticsViewer) |
+| server/src/modules/users/report.model.js | Added escalated status, moderatorId, ssignedTo, internalNote, esolvedAt, and (status, createdAt) / (targetType, targetId) indexes |
+| server/src/modules/admin/adminActionLog.model.js | Immutable AdminActionLog schema with indexes on (adminId, createdAt), (action, createdAt), and 	argetId |
+| server/src/modules/admin/platformSettings.model.js | Singleton PlatformSettings schema (egistrationEnabled, maintenanceMode, uploadMaxSizeMB, nnouncement, erificationEnabled, llowMessagesFrom, maxPostMediaFiles) |
+
+### Backend Auth, RBAC & Admin APIs
+- **Auth & RBAC Middleware (uth.middleware.js, dminAuth.middleware.js, uth.controller.js, uth.service.js):** uthenticate and optionalAuthenticate load ole, dminRoles, and isSuspended onto eq.user; getMe and publicUser expose dminRoles. createAdminAuth(allowedRoles) enforces server-side RBAC and blocks suspended accounts (403).
+- **Admin Endpoints (server/src/routes/admin.routes.js, server/src/modules/admin/adminController.js):**
+  - POST /api/v1/admin/login (rate-limited, verifies admin role & non-suspended status)
+  - GET /api/v1/admin/overview (real MongoDB counts for users, active users, suspended users, new users, posts, stories, comments, likes, conversations, reports with 	oday/7d/30d/90d/custom filters)
+  - GET /api/v1/admin/analytics (MongoDB $group aggregations for egistrations, dau, posts, stories, eports)
+  - GET /api/v1/admin/users, GET /api/v1/admin/users/:userId, PATCH /api/v1/admin/users/:userId/role (SuperAdmin), PATCH /api/v1/admin/users/:userId/suspend, PATCH /api/v1/admin/users/:userId/restore, DELETE /api/v1/admin/users/:userId (email restricted to SuperAdmin/Admin)
+  - GET /api/v1/admin/posts, DELETE /api/v1/admin/posts/:postId, PATCH /api/v1/admin/posts/:postId/restore
+  - GET /api/v1/admin/comments, DELETE /api/v1/admin/comments/:commentId, PATCH /api/v1/admin/comments/:commentId/restore
+  - GET /api/v1/admin/reports, GET /api/v1/admin/reports/:reportId, PATCH /api/v1/admin/reports/:reportId
+  - GET /api/v1/admin/audit-logs (SuperAdmin, AnalyticsViewer read-only)
+  - GET /api/v1/admin/settings, PATCH /api/v1/admin/settings (SuperAdmin)
+- **Security & Privacy:** Sensitive fields (passwordHash, googleSubject, ppleSubject) are never returned, private DM contents are not exposed, regex inputs are escaped, and privileged mutations write immutable AdminActionLog records.
+
+### Frontend Admin Dashboard
+- **Routing & Navigation (client/src/App.jsx, client/src/components/AppLayout.jsx):** Added /admin/login and /admin/* routes plus conditional Admin sidebar link for admin users.
+- **Admin Modules (client/src/modules/admin/):** dmin.api.js, AdminLayout.jsx, AdminLoginPage.jsx, AdminOverviewPage.jsx, AdminUsersPage.jsx, AdminPostsPage.jsx, AdminCommentsPage.jsx, AdminReportsPage.jsx, AdminAnalyticsPage.jsx, AdminSettingsPage.jsx, AdminAuditLogsPage.jsx.
+
+### Verification
+- Server load check (
+ode -e "require('./src/app'); console.log('SERVER_LOAD_OK')") - PASSED
+- Client production build (
+pm run build in client) - PASSED
+
+---
+
+## 8. PROMPT 16 - Advanced Settings, Accessibility & Personalization System (Completed 2026-12-07)
+
+### Database & Backend Upgrades
+- **server/src/modules/users/user.model.js**: Extended ppearanceSettings (light, dark, system, ccentColor, ontSize, density), ccessibilitySettings (largerText, educedMotion, highContrast, screenReaderHints, lwaysShowCaptions, keyboardShortcuts), languageSettings (language en|es|fr|de|ja, dateFormat, 	imeFormat), privacySettings (	ypingIndicators, llowGroupInvites, llowMentions), 
+otificationChannels (quietHoursEnabled, quietHoursStart, quietHoursEnd, 
+otificationSound, hidePreviewContent, showUnreadBadge), and contentSettings (defaultFeed, hideSuggestedPosts, dataSaverMode, imageQuality, preferredTopics, mutedAccounts, hiddenPostIds).
+- **server/src/routes/settings.routes.js**: Added server-side validation for theme/language/quiet-hours formats, POST/DELETE /api/v1/settings/muted-accounts, POST/DELETE /api/v1/settings/hidden-posts/:postId, and GET /api/v1/settings/storage.
+- **server/src/modules/notifications/notification.service.js**: Enforces quiet hours (meta.quieted = true) and preview masking (hidePreviewContent) while preserving notification delivery.
+- **server/src/modules/feed/feed.service.js**: Filters out posts from mutedAccounts, mutedWords, and hiddenPostIds, and respects hideSuggestedPosts on the recommended feed.
+
+### Frontend Theme, Localization & Accessibility
+- **client/index.html & client/src/index.css**: Zero-flash inline theme/accessibility boot script + CSS variable overrides for Light/Dark/System modes, accent colors, text scaling, reduced motion, high contrast, and skip-to-content styling.
+- **client/src/i18n/translations.js & client/src/context/PreferencesContext.jsx**: Centralized translation dictionary (en, es, r, de, ja), Intl.DateTimeFormat date/time localization, OS prefers-color-scheme listener, and backend preference sync.
+- **client/src/components/AppLayout.jsx & client/src/modules/settings/SettingsPage.jsx**: Added skip-to-content link, ARIA labels, translated navigation labels, keyword-based settings search, and dedicated sections for Appearance, Accessibility, Language & Region, Quiet Hours, Content & Feed Personalization, Messaging Preferences, and Data & Storage.
+
+### Verification
+- **4-Account Integration Suite (
+ode --test --test-force-exit tests/settings.test.js):** 7/7 tests passed (pass 7, fail 0).
+- **Client Production Build (
+pm run build in client):** PASSED (uilt in 2.58s, 2283 modules).
+
+---
+
+## 9. PROMPT 17 - Explore, Trending, Discovery & Recommendation System (Completed 2026-12-07)
+
+### Backend Recommendation, Trending & Discovery Upgrades
+- **server/src/routes/explore.routes.js**:
+  - Upgraded GET /api/v1/explore with personalized ranking (computePersonalizedExploreScore using Like/Bookmark/Follow signals + contentSettings.preferredTopics), time-aware trending velocity (computeTrendingScore with engagement caps), creator diversity (pplyCreatorDiversity capping posts per creator), optional ?location= discovery, and strict exclusion of blocked, restricted, muted-account, muted-word, hidden-post, private-account, draft, archived, and deleted content.
+  - Added GET /api/v1/explore/topics (real DB tag aggregation cached in Redis for 60s), GET /api/v1/explore/hashtags/:tag (normalized hashtag detail + related tags), and POST /api/v1/explore/feedback (
+ot_interested, hide_post, hide_creator, mute_hashtag).
+  - Updated GET /api/v1/explore/sidebar to exclude already-followed, blocked, and muted accounts from new-creator suggestions while GET /api/v1/search/people keeps followed users searchable with accurate isFollowing/isRequested status.
+
+### Frontend Explore UI/UX Upgrades
+- **client/src/modules/explore/explore.api.js & client/src/modules/explore/ExplorePage.jsx**:
+  - Added IntersectionObserver infinite scroll sentinel + Load More fallback, lazy-loaded grid images, dynamic DB topic chips, active location filter chip, "Not interested" hover feedback on grid cards, and "Hide suggestion" on right-sidebar creators.
+
+### Verification
+- **4-Account Integration Suite (
+ode --test --test-force-exit tests/explore.test.js):** 5/5 tests passed (pass 5, fail 0).
+- **Client Production Build (
+pm run build in client):** PASSED (uilt in 1.22s, 2283 modules).
+
+---
+
+## 10. PROMPT 18 - Global Search Engine & Messaging Recipient Search (Completed 2026-12-07)
+
+### Search Ranking, Typo Tolerance & Privacy Upgrades
+- **server/src/modules/search/search.service.js**:
+  - Added weighted scorePersonMatch ranking so exact username and ullName matches rank above higher-follower partial matches while preserving followed users (isFollowing, isRequested, ollowStatus) in results.
+  - Added Levenshtein editDistance typo-tolerant fallback (<= 2 edits across username/name tokens) when exact/substring matches are sparse.
+  - Added ilter support (ll, ollowing, ollowers) and internal includeMessagingPolicy option without exposing private settings in public search responses.
+- **server/src/routes/message.routes.js (GET /api/v1/messages/people)**:
+  - Enforces privacySettings.allowMessagesFrom (everyone, ollowers, 
+obody) while keeping followed users and existing conversations (existingConversationId) discoverable.
+- **server/src/modules/users/user.model.js**:
+  - Added compound index { username: 1, isActive: 1, isSuspended: 1, deletedAt: 1 } and { fullName: 1 } for fast people search.
+- **client/src/modules/explore/ExplorePage.jsx**:
+  - Added keyboard handling (Escape/Enter), ARIA label, and an inline People Search results strip with Follow/Following/Requested controls and profile navigation.
+
+### Verification
+- **Search & Global Search Integration Suites (
+ode --test --test-force-exit tests/search.test.js tests/global-search.test.js):** 8/8 tests passed across 2 suites (pass 8, fail 0).
+- **Client Production Build (
+pm run build in client):** PASSED (uilt in 1.86s, 2283 modules).
+
+---
+
+## 11. PROMPT 19 - Real-Time Messaging & Chat System (Completed 2026-12-07)
+
+### Root Causes Fixed & Backend Upgrades
+- **client/src/modules/messages/MessagePage.jsx**:
+  - Added mergeMessageLists (merging by id and clientTempId sorted by createdAt) so etchConversation and conversation:updated never overwrite newly sent optimistic/confirmed messages.
+  - Added socket.on("conversation:updated") and socket.on("connect") reconnect handlers to re-join the active room and resynchronize conversation history & unread counts without losing loaded messages.
+- **server/src/config/socket.js**:
+  - Enforces privacySettings.activeStatus on Socket.IO connect before broadcasting user:online / user:offline.
+- **server/src/modules/messages/conversation.model.js & eport.model.js**:
+  - Added groupAvatar and groupAdmins to Conversation; added "message" to Report.targetType enum.
+- **server/src/modules/messages/message.service.js, server/src/routes/message.routes.js, client/src/modules/messages/messages.api.js**:
+  - Added conversation:updated emission on markConversationRead for multi-tab unread sync.
+  - Added deleteMessageForMe (DELETE .../messages/:messageId?scope=me), ejectMessageRequest (POST .../reject), and full Group Chat APIs (POST /conversations/group, POST /conversations/:id/members, DELETE /conversations/:id/members/:memberId, POST /conversations/:id/leave) with admin ownership and block checks.
+
+### Verification
+- **Messaging Integration Suites (
+ode --test --test-force-exit tests/messaging.test.js tests/messaging-full.test.js):** 7/7 tests passed across 2 suites (pass 7, fail 0).
+- **Client Production Build (
+pm run build in client):** PASSED (uilt in 1.88s, 2283 modules).
+
+---
+
+## 12. PROMPT 15 - Media Upload, Editing, Storage & Media Library (Completed 2026-12-07)
+
+- **server/src/middleware/upload.middleware.js & server/src/routes/upload.routes.js**: Added audio MIME/magic-byte validation, x-idempotency-key upload deduplication via Redis, GET /api/v1/uploads/library (per-user media & usage counts), and reference-aware DELETE /api/v1/uploads/library/:publicId (409 if referenced by active Post, Story, User profile, or Message; strict path-traversal guard).
+- **server/src/app.js**: Added maxAge: "7d" and etag: true cache headers on /uploads.
+- **client/src/components/ImageEditorModal.jsx, client/src/modules/media/MediaLibraryModal.jsx, client/src/components/GlobalPostModal.jsx**: Added canvas crop/aspect-ratio/zoom/rotate/filter editor, per-user Media Library modal, alt-text inputs, media reordering, and failed-upload retry.
+- **Verification (
+ode --test --test-force-exit tests/media.test.js):** 3/3 tests passed (pass 3, fail 0).
+
+---
+
+## 13. Phase 20 - Complete Instagram-Style Stories System (Completed 2026-12-07)
+
+### Bugs Fixed & Backend Architecture
+- **server/src/modules/stories/story.service.js & story.model.js**:
+  - Replaced stale module-level ctiveFilter with dynamic getActiveFilter() so expired stories are immediately excluded from active feeds and eplyToStory.
+  - Removed destructive auto-delete TTL on Story and added isArchived/rchivedAt so expired stories remain intact in the owner's private Archive and Highlights.
+  - Added getStoryArchive, estoreArchivedStory, deleteArchivedStory, and block/private-account checks in getHighlightStories.
+- **server/src/modules/stories/story-sticker-response.model.js, story.controller.js, story.routes.js**:
+  - Added StoryStickerResponse with unique (storyId, stickerId, userId) index and endpoints POST /api/v1/stories/:storyId/stickers/:stickerId/responses and GET /api/v1/stories/:storyId/stickers/:stickerId/results.
+  - Replaced global io.emit("story:new") with privacy-scoped emissions to owner + authorized followers / Close Friends.
+
+### Frontend Upgrades
+- **client/src/modules/stories/story.api.js, client/src/modules/Home/StoryUploadModal.jsx, client/src/modules/Home/StoryViewerModal.jsx**:
+  - Integrated ImageEditorModal crop/edit into story slide creation and added quick Poll sticker builder.
+  - Added isibilitychange background pause, keyboard navigation (ArrowLeft, ArrowRight, Space, Escape), and interactive sticker voting in StoryViewerModal.
+
+### Verification
+- **6-Account Stories Integration Suite (
+ode --test --test-force-exit tests/stories.test.js):** 6/6 tests passed (pass 6, fail 0).
+- **Client Production Build (
+pm run build in client):** PASSED (uilt in 1.52s, 2285 modules).

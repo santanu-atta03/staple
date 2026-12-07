@@ -5,9 +5,12 @@ const auth = require("../../middleware/auth.middleware");
 // All story routes require authentication
 router.use(auth);
 
-// ─── Tray & own stories ───────────────────────────────────────────────────────
+// ─── Tray & own stories & archive ─────────────────────────────────────────────
 router.get("/tray", c.getStoriesTray);
 router.get("/mine", c.getMyStories);
+router.get("/archive", c.getStoryArchive);
+router.post("/archive/:storyId/restore", c.restoreArchivedStory);
+router.delete("/archive/:storyId", c.deleteArchivedStory);
 
 // ─── Highlights (must come before /:storyId) ──────────────────────────────────
 router.get("/highlights", c.getHighlights);
@@ -40,5 +43,9 @@ router.delete("/:storyId/react", c.unreactStory);
 
 // ─── Replies (via messaging) ──────────────────────────────────────────────────
 router.post("/:storyId/reply", c.replyStory);
+
+// ─── Interactive Stickers ─────────────────────────────────────────────────────
+router.post("/:storyId/stickers/:stickerId/responses", c.submitStickerResponse);
+router.get("/:storyId/stickers/:stickerId/results", c.getStickerResults);
 
 module.exports = router;

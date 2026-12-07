@@ -232,3 +232,28 @@ export async function triggerArchiveExport() {
     throw err;
   }
 }
+
+export async function muteAccount(username) {
+  const res = await api.post(`${API_BASE}/muted-accounts`, { username });
+  return res.data;
+}
+
+export async function unmuteAccount(userId) {
+  const res = await api.delete(`${API_BASE}/muted-accounts/${userId}`);
+  return res.data;
+}
+
+export async function hidePost(postId) {
+  const res = await api.post(`${API_BASE}/hidden-posts/${postId}`);
+  return res.data;
+}
+
+export async function unhidePost(postId) {
+  const res = await api.delete(`${API_BASE}/hidden-posts/${postId}`);
+  return res.data;
+}
+
+export async function fetchStorageUsage() {
+  const res = await api.get(`${API_BASE}/storage`);
+  return res.data;
+}

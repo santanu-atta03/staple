@@ -24,6 +24,16 @@ const conversationSchema = new mongoose.Schema(
       trim: true,
       maxlength: 100,
     },
+    groupAvatar: {
+      type: String,
+      default: "",
+    },
+    groupAdmins: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+      },
+    ],
     lastMessage: {
       text: { type: String, default: "" },
       senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

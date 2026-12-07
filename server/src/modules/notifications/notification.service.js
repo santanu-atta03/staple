@@ -52,7 +52,10 @@ const createNotification = async ({
   if (isRestricted) return null;
 
   // Respect user notification preferences
-  const prefs = await getNotifPrefs(recipientId).catch(() => DEFAULT_PREFS);
+  const [prefs, recipientSettings] = await Promise.all([
+    getNotifPrefs(recipientId).catch(() => DEFAULT_PREFS),
+    User.findById(recipientId).select("notificationChannels").lean().catch(() => null),
+  ]);
   const prefMap = {
     LIKE: "postLikes",
     COMMENT: "comments",
@@ -68,13 +71,29 @@ const createNotification = async ({
   const prefKey = prefMap[type];
   if (prefKey && prefs[prefKey] === false) return null;
 
+  const nc = recipientSettings?.notificationChannels || {};
+  let enrichedMeta = { ...(meta || {}) };
+  if (nc.hidePreviewContent && enrichedMeta.preview) {
+    enrichedMeta = { ...enrichedMeta, preview: "New activity" };
+  }
+  if (nc.quietHoursEnabled && nc.quietHoursStart && nc.quietHoursEnd) {
+    const now = new Date();
+    const cur = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const start = nc.quietHoursStart;
+    const end = nc.quietHoursEnd;
+    const inQuietHours = start <= end ? cur >= start && cur <= end : cur >= start || cur <= end;
+    if (inQuietHours) {
+      enrichedMeta.quieted = true;
+    }
+  }
+
   const socialTypes = ["FOLLOW", "FOLLOW_REQUEST", "FOLLOW_ACCEPT"];
 
   if (socialTypes.includes(type)) {
     // Upsert: replace existing record if present (e.g. re-follow after unfollow)
     const doc = await Notification.findOneAndUpdate(
       { recipientId, actorId, type },
-      { $set: { entityId, commentId, conversationId, meta, isRead: false, createdAt: new Date() } },
+      { $set: { entityId, commentId, conversationId, meta: enrichedMeta, isRead: false, createdAt: new Date() } },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
     await invalidateUnreadCache(recipientId);
@@ -88,7 +107,7 @@ const createNotification = async ({
     entityId,
     commentId,
     conversationId,
-    meta,
+    meta: enrichedMeta,
   });
   await invalidateUnreadCache(recipientId);
   return doc;

@@ -23,8 +23,9 @@ const isDbReady = () => mongoose.connection.readyState === 1;
 const buildMongoSettingsPayload = async (userId, currentSessionId) => {
   const userDoc = await User.findById(userId)
     .select(
-      "_id username email fullName avatar cover bio website location pronouns phone birthDate isPrivate twoFactorAuth emailVerified privacySettings notificationChannels appearanceSettings contentSettings followersCount followingCount createdAt"
+      "_id username email fullName avatar cover bio website location pronouns phone birthDate isPrivate twoFactorAuth emailVerified privacySettings notificationChannels appearanceSettings accessibilitySettings languageSettings contentSettings followersCount followingCount createdAt"
     )
+    .populate("contentSettings.mutedAccounts", "username fullName avatar")
     .lean();
 
   if (!userDoc) return null;
@@ -82,7 +83,18 @@ const buildMongoSettingsPayload = async (userId, currentSessionId) => {
   const ps = userDoc.privacySettings || {};
   const nc = userDoc.notificationChannels || {};
   const app = userDoc.appearanceSettings || {};
+  const acc = userDoc.accessibilitySettings || {};
+  const lang = userDoc.languageSettings || {};
   const cs = userDoc.contentSettings || {};
+
+  const mutedAccounts = (Array.isArray(cs.mutedAccounts) ? cs.mutedAccounts : [])
+    .filter((u) => u && u._id)
+    .map((u) => ({
+      id: u._id.toString(),
+      username: u.username,
+      name: u.fullName || u.username,
+      avatar: u.avatar || "/default-avatar.svg",
+    }));
 
   const settings = {
     account: {
@@ -110,8 +122,11 @@ const buildMongoSettingsPayload = async (userId, currentSessionId) => {
       storyReplies: ps.storyReplies !== false,
       activeStatus: ps.activeStatus !== false,
       readReceipts: ps.readReceipts !== false,
+      typingIndicators: ps.typingIndicators !== false,
       allowMessagesFrom: ps.allowMessagesFrom || "everyone",
+      allowGroupInvites: ps.allowGroupInvites || "everyone",
       allowTagging: ps.allowTagging || "everyone",
+      allowMentions: ps.allowMentions || "everyone",
       blockedUsers,
       restrictedUsers,
     },
@@ -120,6 +135,12 @@ const buildMongoSettingsPayload = async (userId, currentSessionId) => {
       emailNotifications: Boolean(nc.emailNotifications),
       storyNotifications: nc.storyNotifications !== false,
       peerSignals: Boolean(nc.peerSignals),
+      quietHoursEnabled: Boolean(nc.quietHoursEnabled),
+      quietHoursStart: nc.quietHoursStart || "22:00",
+      quietHoursEnd: nc.quietHoursEnd || "07:00",
+      notificationSound: nc.notificationSound !== false,
+      hidePreviewContent: Boolean(nc.hidePreviewContent),
+      showUnreadBadge: nc.showUnreadBadge !== false,
       newFollowers: notifPrefs.newFollowers !== false,
       followRequests: notifPrefs.followRequests !== false,
       postLikes: notifPrefs.postLikes !== false,
@@ -129,17 +150,39 @@ const buildMongoSettingsPayload = async (userId, currentSessionId) => {
       messageRequests: notifPrefs.messageRequests !== false,
     },
     appearance: {
-      theme: app.theme || "editorial",
+      theme: app.theme || "light",
+      accentColor: app.accentColor || "coral",
       fontSize: app.fontSize || "standard",
+      density: app.density || "comfortable",
       highContrastBorders: Boolean(app.highContrastBorders),
       reduceAnimations: Boolean(app.reduceAnimations),
     },
+    accessibility: {
+      largerText: Boolean(acc.largerText),
+      reducedMotion: Boolean(acc.reducedMotion),
+      highContrast: Boolean(acc.highContrast),
+      screenReaderHints: acc.screenReaderHints !== false,
+      alwaysShowCaptions: acc.alwaysShowCaptions !== false,
+      keyboardShortcuts: acc.keyboardShortcuts !== false,
+    },
+    language: {
+      language: lang.language || "en",
+      dateFormat: lang.dateFormat || "auto",
+      timeFormat: lang.timeFormat || "12h",
+    },
     content: {
       feedQuality: cs.feedQuality || "lossless",
+      defaultFeed: cs.defaultFeed || "for-you",
+      hideSuggestedPosts: Boolean(cs.hideSuggestedPosts),
+      dataSaverMode: Boolean(cs.dataSaverMode),
+      imageQuality: cs.imageQuality || "auto",
       losslessAudio: cs.losslessAudio !== false,
       autoplayMedia: cs.autoplayMedia !== false,
       sensitiveContentFilter: cs.sensitiveContentFilter !== false,
       mutedWords: Array.isArray(cs.mutedWords) ? cs.mutedWords : [],
+      preferredTopics: Array.isArray(cs.preferredTopics) ? cs.preferredTopics : [],
+      mutedAccounts,
+      hiddenPostIds: Array.isArray(cs.hiddenPostIds) ? cs.hiddenPostIds.map((id) => id.toString()) : [],
     },
     closeFriends,
   };
@@ -228,12 +271,12 @@ router.patch("/", async (req, res) => {
         if (body.privacy.privateAccount !== undefined) {
           $set.isPrivate = Boolean(body.privacy.privateAccount);
         }
-        for (const k of ["storyReplies", "activeStatus", "readReceipts", "showFollowerCount", "showVerifiedBadge", "showStudioSound"]) {
+        for (const k of ["storyReplies", "activeStatus", "readReceipts", "typingIndicators", "showFollowerCount", "showVerifiedBadge", "showStudioSound"]) {
           if (body.privacy[k] !== undefined) {
             $set[`privacySettings.${k}`] = Boolean(body.privacy[k]);
           }
         }
-        for (const k of ["allowMessagesFrom", "allowTagging"]) {
+        for (const k of ["allowMessagesFrom", "allowGroupInvites", "allowTagging", "allowMentions"]) {
           if (body.privacy[k] !== undefined && ["everyone", "followers", "nobody"].includes(body.privacy[k])) {
             $set[`privacySettings.${k}`] = body.privacy[k];
           }
@@ -250,27 +293,113 @@ router.patch("/", async (req, res) => {
         if (Object.keys(prefUpdates).length > 0) {
           await notifService.updateNotifPrefs(userId, prefUpdates).catch(() => {});
         }
-        for (const k of ["pushNotifications", "emailNotifications", "storyNotifications", "peerSignals"]) {
+        for (const k of ["pushNotifications", "emailNotifications", "storyNotifications", "peerSignals", "quietHoursEnabled", "notificationSound", "hidePreviewContent", "showUnreadBadge"]) {
           if (body.notifications[k] !== undefined) {
             $set[`notificationChannels.${k}`] = Boolean(body.notifications[k]);
+          }
+        }
+        for (const k of ["quietHoursStart", "quietHoursEnd"]) {
+          if (body.notifications[k] !== undefined) {
+            const val = String(body.notifications[k]).trim();
+            if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(val)) {
+              return res.status(400).json({ success: false, message: `Invalid time format for ${k}; expected HH:MM` });
+            }
+            $set[`notificationChannels.${k}`] = val;
           }
         }
       }
 
       if (body.appearance) {
-        if (body.appearance.theme !== undefined) $set["appearanceSettings.theme"] = String(body.appearance.theme);
-        if (body.appearance.fontSize !== undefined) $set["appearanceSettings.fontSize"] = String(body.appearance.fontSize);
+        if (body.appearance.theme !== undefined) {
+          const val = String(body.appearance.theme);
+          if (!["light", "dark", "system", "editorial", "warm", "monochrome"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid theme value" });
+          }
+          $set["appearanceSettings.theme"] = val;
+        }
+        if (body.appearance.accentColor !== undefined) {
+          const val = String(body.appearance.accentColor);
+          if (!["coral", "indigo", "emerald", "amber", "slate"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid accent color" });
+          }
+          $set["appearanceSettings.accentColor"] = val;
+        }
+        if (body.appearance.fontSize !== undefined) {
+          const val = String(body.appearance.fontSize);
+          if (!["compact", "standard", "large", "xl"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid font size" });
+          }
+          $set["appearanceSettings.fontSize"] = val;
+        }
+        if (body.appearance.density !== undefined) {
+          const val = String(body.appearance.density);
+          if (!["comfortable", "compact"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid density value" });
+          }
+          $set["appearanceSettings.density"] = val;
+        }
         if (body.appearance.highContrastBorders !== undefined) $set["appearanceSettings.highContrastBorders"] = Boolean(body.appearance.highContrastBorders);
         if (body.appearance.reduceAnimations !== undefined) $set["appearanceSettings.reduceAnimations"] = Boolean(body.appearance.reduceAnimations);
       }
 
+      if (body.accessibility) {
+        for (const k of ["largerText", "reducedMotion", "highContrast", "screenReaderHints", "alwaysShowCaptions", "keyboardShortcuts"]) {
+          if (body.accessibility[k] !== undefined) {
+            $set[`accessibilitySettings.${k}`] = Boolean(body.accessibility[k]);
+          }
+        }
+      }
+
+      if (body.language) {
+        if (body.language.language !== undefined) {
+          const val = String(body.language.language);
+          if (!["en", "es", "fr", "de", "ja"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Unsupported language" });
+          }
+          $set["languageSettings.language"] = val;
+        }
+        if (body.language.dateFormat !== undefined) {
+          const val = String(body.language.dateFormat);
+          if (!["auto", "MM/DD/YYYY", "DD/MM/YYYY", "YYYY-MM-DD"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid date format" });
+          }
+          $set["languageSettings.dateFormat"] = val;
+        }
+        if (body.language.timeFormat !== undefined) {
+          const val = String(body.language.timeFormat);
+          if (!["12h", "24h"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid time format" });
+          }
+          $set["languageSettings.timeFormat"] = val;
+        }
+      }
+
       if (body.content) {
         if (body.content.feedQuality !== undefined) $set["contentSettings.feedQuality"] = String(body.content.feedQuality);
+        if (body.content.defaultFeed !== undefined) {
+          const val = String(body.content.defaultFeed);
+          if (!["for-you", "following", "chronological"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid default feed" });
+          }
+          $set["contentSettings.defaultFeed"] = val;
+        }
+        if (body.content.imageQuality !== undefined) {
+          const val = String(body.content.imageQuality);
+          if (!["auto", "high", "data-saver"].includes(val)) {
+            return res.status(400).json({ success: false, message: "Invalid image quality" });
+          }
+          $set["contentSettings.imageQuality"] = val;
+        }
+        if (body.content.hideSuggestedPosts !== undefined) $set["contentSettings.hideSuggestedPosts"] = Boolean(body.content.hideSuggestedPosts);
+        if (body.content.dataSaverMode !== undefined) $set["contentSettings.dataSaverMode"] = Boolean(body.content.dataSaverMode);
         if (body.content.losslessAudio !== undefined) $set["contentSettings.losslessAudio"] = Boolean(body.content.losslessAudio);
         if (body.content.autoplayMedia !== undefined) $set["contentSettings.autoplayMedia"] = Boolean(body.content.autoplayMedia);
         if (body.content.sensitiveContentFilter !== undefined) $set["contentSettings.sensitiveContentFilter"] = Boolean(body.content.sensitiveContentFilter);
         if (Array.isArray(body.content.mutedWords)) {
           $set["contentSettings.mutedWords"] = body.content.mutedWords.map((w) => String(w).trim().toLowerCase()).filter(Boolean).slice(0, 100);
+        }
+        if (Array.isArray(body.content.preferredTopics)) {
+          $set["contentSettings.preferredTopics"] = body.content.preferredTopics.map((t) => String(t).trim().toLowerCase()).filter(Boolean).slice(0, 30);
         }
       }
 
@@ -741,6 +870,121 @@ router.post("/support", (req, res) => {
       success: true,
       message: "Support ticket received. Our team will review it shortly.",
       ticket,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/v1/settings/muted-accounts -> Mute an account
+router.post("/muted-accounts", async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const cleanUsername = String(req.body?.username || "").replace(/^@/, "").toLowerCase().trim();
+    if (!cleanUsername) {
+      return res.status(400).json({ success: false, message: "Username is required" });
+    }
+    const target = await User.findOne({ username: cleanUsername, deletedAt: null }).select("_id username").lean();
+    if (!target) {
+      return res.status(404).json({ success: false, message: `User @${cleanUsername} not found` });
+    }
+    if (target._id.toString() === userId.toString()) {
+      return res.status(400).json({ success: false, message: "You cannot mute yourself" });
+    }
+    await User.findByIdAndUpdate(userId, { $addToSet: { "contentSettings.mutedAccounts": target._id } });
+    const payload = await buildMongoSettingsPayload(userId, req.user.sessionId);
+    res.status(201).json({
+      success: true,
+      message: `Account @${cleanUsername} muted`,
+      mutedAccounts: payload?.settings?.content?.mutedAccounts || [],
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// DELETE /api/v1/settings/muted-accounts/:id -> Unmute an account
+router.delete("/muted-accounts/:id", async (req, res) => {
+  try {
+    const userId = req.user.id;
+    if (mongoose.isValidObjectId(req.params.id)) {
+      await User.findByIdAndUpdate(userId, { $pull: { "contentSettings.mutedAccounts": req.params.id } });
+    }
+    const payload = await buildMongoSettingsPayload(userId, req.user.sessionId);
+    res.json({
+      success: true,
+      message: "Account unmuted",
+      mutedAccounts: payload?.settings?.content?.mutedAccounts || [],
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/v1/settings/hidden-posts/:postId -> Mark post as not interested / hidden
+router.post("/hidden-posts/:postId", async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { postId } = req.params;
+    if (!mongoose.isValidObjectId(postId)) {
+      return res.status(400).json({ success: false, message: "Invalid post ID" });
+    }
+    await User.findByIdAndUpdate(userId, { $addToSet: { "contentSettings.hiddenPostIds": postId } });
+    res.json({ success: true, message: "Post hidden from your feed" });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// DELETE /api/v1/settings/hidden-posts/:postId -> Unhide a post
+router.delete("/hidden-posts/:postId", async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { postId } = req.params;
+    if (mongoose.isValidObjectId(postId)) {
+      await User.findByIdAndUpdate(userId, { $pull: { "contentSettings.hiddenPostIds": postId } });
+    }
+    res.json({ success: true, message: "Post restored to your feed" });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// GET /api/v1/settings/storage -> Real storage & media usage stats for current user
+router.get("/storage", async (req, res) => {
+  try {
+    const userId = req.user.id;
+    if (isDbReady() && mongoose.isValidObjectId(userId)) {
+      const [postsCount, draftsCount, archivedCount, mediaPostsCount, bookmarksCount, sessions] = await Promise.all([
+        Post.countDocuments({ authorId: userId, isDeleted: { $ne: true }, isDraft: { $ne: true } }),
+        Post.countDocuments({ authorId: userId, isDeleted: { $ne: true }, isDraft: true }),
+        Post.countDocuments({ authorId: userId, isDeleted: { $ne: true }, isArchived: true }),
+        Post.countDocuments({ authorId: userId, isDeleted: { $ne: true }, "media.0": { $exists: true } }),
+        Bookmark.countDocuments({ userId }),
+        authService.getActiveSessions(userId, req.user.sessionId).catch(() => []),
+      ]);
+      return res.json({
+        success: true,
+        storage: {
+          postsCount,
+          draftsCount,
+          archivedCount,
+          mediaPostsCount,
+          bookmarksCount,
+          activeSessionsCount: sessions.length,
+        },
+      });
+    }
+    res.json({
+      success: true,
+      storage: {
+        postsCount: 0,
+        draftsCount: 0,
+        archivedCount: 0,
+        mediaPostsCount: 0,
+        bookmarksCount: 0,
+        activeSessionsCount: 1,
+      },
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

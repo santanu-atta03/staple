@@ -13,9 +13,16 @@ import {
   Trash2,
   Sparkles,
   UploadCloud,
+  Sliders,
+  FolderOpen,
+  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import api from "../api/axios";
 import { createNewPost } from "../modules/Home/home.api";
+import ImageEditorModal from "./ImageEditorModal";
+import MediaLibraryModal from "../modules/media/MediaLibraryModal";
 
 export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
   const { user } = useAuth();
@@ -30,17 +37,19 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState("");
+  const [lastFailedFiles, setLastFailedFiles] = useState([]);
+  const [editingIndex, setEditingIndex] = useState(null);
+  const [showLibrary, setShowLibrary] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const fileInputRef = useRef(null);
   const uploadAbortRef = useRef(null);
 
   if (!isOpen) return null;
 
-  const handleFilesSelected = async (e) => {
-    const files = Array.from(e.target.files || []);
+  const uploadFilesBatch = async (files) => {
     if (!files.length) return;
-
     setUploadError("");
+    setLastFailedFiles([]);
     setIsUploading(true);
     setUploadProgress(0);
     const controller = new AbortController();
@@ -49,8 +58,12 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
     try {
       const formData = new FormData();
       files.forEach((f) => formData.append("files", f));
+      const idemKey = `post_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const { data } = await api.post("/uploads", formData, {
-        headers: { "Content-Type": "multipart/form-data" },
+        headers: {
+          "Content-Type": "multipart/form-data",
+          "x-idempotency-key": idemKey,
+        },
         signal: controller.signal,
         onUploadProgress: (evt) => {
           if (evt.total) {
@@ -63,6 +76,7 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
       }
     } catch (err) {
       if (err.name !== "CanceledError" && err.code !== "ERR_CANCELED") {
+        setLastFailedFiles(files);
         setUploadError(err.response?.data?.message || "Upload failed. Check file format and size.");
       }
     } finally {
@@ -71,6 +85,26 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
       setUploadProgress(0);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
+  };
+
+  const handleFilesSelected = async (e) => {
+    const files = Array.from(e.target.files || []);
+    await uploadFilesBatch(files);
+  };
+
+  const handleSaveEditedImage = async (editedFile) => {
+    if (editingIndex === null) return;
+    const formData = new FormData();
+    formData.append("files", editedFile);
+    const { data } = await api.post("/uploads", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    if (data?.media?.[0]) {
+      setMediaList((prev) =>
+        prev.map((m, idx) => (idx === editingIndex ? { ...data.media[0], alt: m.alt || "" } : m))
+      );
+    }
+    setEditingIndex(null);
   };
 
   const handleCancelUpload = () => {
@@ -206,19 +240,69 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
             className="w-full rounded-2xl border border-[#ece8de] bg-[#fdfcf9] p-3.5 text-[14px] leading-relaxed text-neutral-900 placeholder-neutral-400 focus:border-black focus:outline-none"
           />
 
-          {/* Media Previews Grid */}
+          {/* Media Previews Grid with Reorder, Edit, Alt Text & Remove */}
           {mediaList.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {mediaList.map((m, idx) => (
-                <div key={idx} className="group relative h-28 overflow-hidden rounded-xl border border-black/5">
-                  <img src={m.url} alt="Attached" className="h-full w-full object-cover" />
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveMedia(idx)}
-                    className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black transition"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                <div key={idx} className="group relative overflow-hidden rounded-xl border border-black/10 bg-[#faf9f5]">
+                  <div className="relative h-28">
+                    {m.type === "video" ? (
+                      <video src={m.url} className="h-full w-full object-cover" muted />
+                    ) : (
+                      <img src={m.url} alt={m.alt || "Attached"} className="h-full w-full object-cover" />
+                    )}
+                    <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                      {m.type !== "video" && (
+                        <button
+                          type="button"
+                          title="Edit / Crop Image"
+                          onClick={() => setEditingIndex(idx)}
+                          className="flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black transition"
+                        >
+                          <Sliders className="h-3 w-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="Remove media"
+                        onClick={() => handleRemoveMedia(idx)}
+                        className="flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black transition"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {mediaList.length > 1 && (
+                      <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveMedia(idx, -1)}
+                          className="flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white disabled:opacity-30"
+                        >
+                          <ChevronLeft className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === mediaList.length - 1}
+                          onClick={() => handleMoveMedia(idx, 1)}
+                          className="flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white disabled:opacity-30"
+                        >
+                          <ChevronRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={m.alt || ""}
+                    onChange={(e) =>
+                      setMediaList((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, alt: e.target.value } : item))
+                      )
+                    }
+                    placeholder="Alt text (optional)"
+                    className="w-full border-t border-[#ece8de] bg-white px-2 py-1 text-[11px] outline-none"
+                  />
                 </div>
               ))}
             </div>
@@ -250,8 +334,18 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
           )}
 
           {uploadError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-              {uploadError}
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <span>{uploadError}</span>
+              {lastFailedFiles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => uploadFilesBatch(lastFailedFiles)}
+                  className="flex items-center gap-1 font-semibold underline shrink-0"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Retry</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -318,6 +412,14 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
               </button>
               <button
                 type="button"
+                onClick={() => setShowLibrary(true)}
+                className="flex items-center gap-1.5 rounded-full bg-[#f2efe9] px-3 py-1.5 text-[12px] font-medium text-neutral-700 hover:bg-[#eae6de] transition cursor-pointer"
+              >
+                <FolderOpen className="h-4 w-4 text-indigo-600" />
+                <span>Library</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowFeelings(!showFeelings)}
                 className="flex items-center gap-1.5 rounded-full bg-[#f2efe9] px-3 py-1.5 text-[12px] font-medium text-neutral-700 hover:bg-[#eae6de] transition cursor-pointer"
               >
@@ -362,6 +464,18 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
           </div>
         </form>
       </div>
+      {/* Image Editor & Media Library Modals */}
+      <ImageEditorModal
+        isOpen={editingIndex !== null}
+        imageUrl={editingIndex !== null ? mediaList[editingIndex]?.url : ""}
+        onClose={() => setEditingIndex(null)}
+        onSave={handleSaveEditedImage}
+      />
+      <MediaLibraryModal
+        isOpen={showLibrary}
+        onClose={() => setShowLibrary(false)}
+        onSelectMedia={(item) => setMediaList((prev) => [...prev, item])}
+      />
     </div>
   );
 }
