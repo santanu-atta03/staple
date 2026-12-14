@@ -4,7 +4,8 @@ require("dotenv").config({ path: path.join(__dirname, "../.env") });
 const http = require("http");
 const app = require("./app");
 const connectDB = require("./config/database");
-const { initSocket } = require("./config/socket");
+const { validateEnv } = require("./config/env");
+const { initSocket, getIO } = require("./config/socket");
 const redis = require("./config/redis");
 const mongoose = require("mongoose");
 
@@ -12,9 +13,7 @@ const PORT = process.env.PORT || 5055;
 
 const startServer = async () => {
   try {
-    if (!process.env.JWT_ACCESS_SECRET || Buffer.byteLength(process.env.JWT_ACCESS_SECRET) < 32) {
-      throw new Error("JWT_ACCESS_SECRET must contain at least 32 bytes");
-    }
+    validateEnv();
 
     // Create HTTP server
     const httpServer = http.createServer(app);
@@ -40,6 +39,12 @@ const startServer = async () => {
     // Graceful shutdown
     const shutdown = async () => {
       console.log("Shutting down server...");
+      const forceTimer = setTimeout(() => process.exit(1), 10000);
+      forceTimer.unref();
+      try {
+        const io = getIO();
+        if (io) io.close();
+      } catch {}
       httpServer.close(async () => {
         try {
           await redis.quit().catch(() => {});

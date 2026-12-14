@@ -26,6 +26,7 @@ const errorMiddleware = (err, req, res, next) => {
   res.status(statusCode).json({
     success: false,
     message,
+    ...(req.requestId && { requestId: req.requestId }),
     ...(process.env.NODE_ENV === "development" && { stack: err.stack }),
   });
 };

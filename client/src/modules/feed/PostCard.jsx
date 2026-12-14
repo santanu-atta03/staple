@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Bookmark,
@@ -11,6 +11,11 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import { createPostComment } from "../posts/post.api";
 import { deleteUserPost, togglePostLike } from "./feed.api";
+import EngagementBar from "../engagement/EngagementBar";
+import RichText from "../../components/RichText";
+import MediaTagOverlay from "../tagging/MediaTagOverlay";
+import { fetchMediaTags } from "../tagging/tagging.api";
+import VerifiedBadge from "../professional/VerifiedBadge";
 
 export default function PostCard({ post, onDeleted }) {
   const { user } = useAuth();
@@ -25,6 +30,19 @@ export default function PostCard({ post, onDeleted }) {
   const [deleting, setDeleting] = useState(false);
   const [commentText, setCommentText] = useState("");
   const [commenting, setCommenting] = useState(false);
+  const [mediaTags, setMediaTags] = useState([]);
+
+  useEffect(() => {
+    if (
+      post?._id &&
+      (post.hasMediaTags ||
+        (Array.isArray(post.taggedUsers) && post.taggedUsers.length > 0))
+    ) {
+      fetchMediaTags("Post", post._id)
+        .then(setMediaTags)
+        .catch(() => {});
+    }
+  }, [post?._id, post?.hasMediaTags]);
 
   const handleComment = async (event) => {
     event.preventDefault();
@@ -101,9 +119,13 @@ export default function PostCard({ post, onDeleted }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between">
             <div className="min-w-0">
-              <p className="truncate text-[11px] font-medium">
-                {author.name || author.username}
-                {isOwner && <span className="ml-1 text-blue-500">✓</span>}
+              <p className="flex items-center gap-1 truncate text-[11px] font-medium">
+                <span>{author.name || author.username}</span>
+                <VerifiedBadge
+                  isVerified={Boolean(author?.verification?.isVerified || author?.isVerified)}
+                  badgeType={author?.verification?.badgeType || author?.badgeType || "creator"}
+                  size="sm"
+                />
               </p>
               <p className="mt-0.5 truncate font-mono text-[9px] text-[#93939f]">
                 @{author.username} · {formattedDate}
@@ -127,16 +149,10 @@ export default function PostCard({ post, onDeleted }) {
           </div>
 
           {post.content && (
-            <Link to={`/post/${post._id}`} className="mt-4 block">
+            <div className="mt-4 block">
               <p className="whitespace-pre-wrap text-[12px] leading-[19px] text-[#212121]">
-                {post.content}
+                <RichText text={post.content} />
               </p>
-            </Link>
-          )}
-
-          {post.content && (
-            <div className="mt-1 text-[11px] text-[#1863dc]">
-              {(post.content.match(/#[\w]+/g) || []).join(" ")}
             </div>
           )}
 
@@ -148,85 +164,42 @@ export default function PostCard({ post, onDeleted }) {
             >
               {post.media.map((item, index) => {
                 const source = typeof item === "string" ? item : item.url;
-                return item?.type === "video" ? (
-                  <video
-                    key={source || index}
-                    src={source}
-                    controls
-                    className="max-h-64 w-full rounded-[16px] object-cover"
-                  />
-                ) : (
-                  <img
-                    key={source || index}
-                    src={source}
-                    alt="Post attachment"
-                    loading="lazy"
-                    className="max-h-64 w-full rounded-[16px] object-cover"
-                  />
+                return (
+                  <div key={source || index} className="relative">
+                    {item?.type === "video" ? (
+                      <video
+                        src={source}
+                        controls
+                        className="max-h-64 w-full rounded-[16px] object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={source}
+                        alt="Post attachment"
+                        loading="lazy"
+                        className="max-h-64 w-full rounded-[16px] object-cover"
+                      />
+                    )}
+                    <MediaTagOverlay tags={mediaTags} mediaIndex={index} />
+                  </div>
                 );
               })}
             </div>
           )}
 
-          <div className="mt-4 pt-2">
-            <div className="flex items-center justify-between text-on-surface">
-              <div className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={handleLike}
-                disabled={liking}
-                className={liked ? "text-[#f04444]" : "text-[#212121]"}
-                aria-label={liked ? "Unlike post" : "Like post"}
-              >
-                <Heart className={`h-6 w-6 ${liked ? "fill-current" : ""}`} />
-              </button>
-              <Link
-                to={`/post/${post._id}`}
-                className="text-[#212121]"
-                aria-label="Open comments"
-              >
-                <MessageCircle className="h-6 w-6" />
-              </Link>
-              <button type="button" onClick={handleShare} aria-label="Share post">
-                <Send className="h-6 w-6" />
-              </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSaved((value) => !value)}
-                className={`ml-auto ${saved ? "text-black" : "text-[#212121]"}`}
-                aria-label={saved ? "Remove bookmark" : "Bookmark post"}
-              >
-                <Bookmark className={`h-6 w-6 ${saved ? "fill-current" : ""}`} />
-              </button>
-            </div>
-
-            <div className="mt-3 space-y-1.5 text-[14px]">
-              <p className="text-on-surface">
-                {likeCount > 0 ? `Liked by ${likeCount} ${likeCount === 1 ? "person" : "people"}` : "Be the first to react"}
-              </p>
-              {post.commentCount > 0 && (
-                <Link to={`/post/${post._id}`} className="block text-[12px] text-muted hover:underline">
-                  View all {post.commentCount} comments
-                </Link>
-              )}
-              <form onSubmit={handleComment} className="flex items-center gap-2 border-t border-border-light pt-2">
-                <img
-                  src={user?.avatar || `https://api.dicebear.com/9.x/initials/svg?seed=${user?.username}`}
-                  alt={user?.username}
-                  className="h-7 w-7 rounded-full object-cover"
-                />
-                <input
-                  value={commentText}
-                  onChange={(event) => setCommentText(event.target.value)}
-                  placeholder="Add a comment..."
-                  className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-muted"
-                />
-                <button type="submit" disabled={commenting || !commentText.trim()} className="text-[12px] font-semibold text-[#1863dc] disabled:opacity-40">
-                  Post
-                </button>
-              </form>
-            </div>
+          <div className="mt-3 border-t border-[#f0ece4] pt-2">
+            <EngagementBar
+              targetType="Post"
+              targetId={post._id}
+              authorId={authorId}
+              initialLiked={liked}
+              initialLikesCount={post.likesCount ?? post.likeCount ?? likeCount}
+              initialCommentsCount={post.commentsCount ?? post.commentCount ?? 0}
+              initialSharesCount={post.sharesCount ?? 0}
+              initialHideLikesCount={Boolean(post.hideLikesCount)}
+              initialCommentsDisabled={Boolean(post.commentsDisabled)}
+              initialCommentFilterMode={post.commentFilterMode || "everyone"}
+            />
           </div>
         </div>
       </div>

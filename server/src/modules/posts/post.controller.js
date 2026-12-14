@@ -3,13 +3,14 @@ const postService = require("./post.service");
 const createPost = async (req, res, next) => {
   try {
     const authorId = req.user._id || req.user.id;
-    const { content, media, tags, taggedUsers, location, visibility, isDraft, commentsDisabled } = req.body;
+    const { content, media, tags, taggedUsers, mediaTags, location, visibility, isDraft, commentsDisabled } = req.body;
     const post = await postService.createPost({
       authorId,
       content,
       media,
       tags,
       taggedUsers,
+      mediaTags,
       location,
       visibility,
       isDraft,

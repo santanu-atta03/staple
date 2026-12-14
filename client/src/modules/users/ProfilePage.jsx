@@ -28,6 +28,9 @@ import {
 } from "lucide-react";
 import { useSocket } from "../../context/SocketContext";
 import { useAuth } from "../../context/AuthContext";
+import PendingTagsBanner from "../tagging/PendingTagsBanner";
+import VerifiedBadge from "../professional/VerifiedBadge";
+import { recordProfileTelemetry } from "../professional/professional.api";
 import {
   fetchUserProfile,
   updateUserProfile,
@@ -84,7 +87,7 @@ function ProfilePageContent({ currentUsername }) {
   // Modals state
   const [showEditModal, setShowEditModal] = useState(false);
   const [showPhotoModal, setShowPhotoModal] = useState(false);
-  const [selectedPost, setSelectedPost] = useState({});
+  const [selectedPost, setSelectedPost] = useState(null);
   const [showFollowersModal, setShowFollowersModal] = useState(false);
   const [followersModalTab, setFollowersModalTab] = useState("followers");
   const [selectedHighlight, setSelectedHighlight] = useState(null);
@@ -550,6 +553,19 @@ function ProfilePageContent({ currentUsername }) {
                       )}
                     </button>
 
+                    <Link
+                      to={
+                        profileData.accountType && profileData.accountType !== "personal"
+                          ? "/dashboard/professional"
+                          : "/settings/professional"
+                      }
+                      className="rounded-full bg-[#f0eee9] px-3.5 sm:px-4 py-2 text-xs sm:text-[13px] font-semibold text-[#1b1c19] hover:bg-[#e4e2dd] transition"
+                    >
+                      {profileData.accountType && profileData.accountType !== "personal"
+                        ? "Professional Dashboard"
+                        : "Switch to Pro"}
+                    </Link>
+
                   </>
                 ) : (
                   <>
@@ -703,11 +719,11 @@ function ProfilePageContent({ currentUsername }) {
                 <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-[#1b1c19]">
                   {profileData.name}
                 </h1>
-                {profileData.isVerified !== false && (
-                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-[#1863dc] text-white shrink-0">
-                    <Check className="h-2.5 w-2.5 stroke-[3]" />
-                  </span>
-                )}
+                <VerifiedBadge
+                  isVerified={Boolean(profileData.isVerified)}
+                  badgeType={profileData.badgeType || "creator"}
+                  size="lg"
+                />
                 {profileData.pronouns && (
                   <span className="rounded-full bg-[#f0eee9] px-2 py-0.5 text-[11px] font-mono text-[#78767b]">
                     {profileData.pronouns}
@@ -715,9 +731,17 @@ function ProfilePageContent({ currentUsername }) {
                 )}
               </div>
 
-              {/* Handle and optional role tag */}
-              <div className="flex items-center gap-2 text-xs text-[#78767b]">
+              {/* Handle and optional role/category tag */}
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#78767b]">
                 <span className="font-mono">@{profileData.username}</span>
+                {profileData.professionalProfile?.category && (
+                  <>
+                    <span>•</span>
+                    <span className="inline-flex items-center rounded-full bg-[#f0eee9] px-2.5 py-0.5 text-[11px] font-semibold text-[#1b1c19]">
+                      {profileData.professionalProfile.category}
+                    </span>
+                  </>
+                )}
                 {profileData.roleTag && (
                   <>
                     <span>•</span>
@@ -727,6 +751,32 @@ function ProfilePageContent({ currentUsername }) {
                   </>
                 )}
               </div>
+
+              {/* Professional Action Buttons & Public Contact */}
+              {profileData.professionalProfile?.actionButtons?.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {profileData.professionalProfile.actionButtons.map((btn, idx) => (
+                    <a
+                      key={idx}
+                      href={btn.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => {
+                        if (!profileData.isSelf && (profileData.id || profileData._id)) {
+                          recordProfileTelemetry(
+                            profileData.id || profileData._id,
+                            "action_button_click",
+                            btn.type
+                          ).catch(() => {});
+                        }
+                      }}
+                      className="rounded-xl border border-[#ece8de] bg-[#faf9f5] px-3.5 py-1.5 text-xs font-semibold text-[#1b1c19] hover:bg-[#f0eee9] transition"
+                    >
+                      {btn.label}
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Bio Paragraph */}
@@ -947,6 +997,15 @@ function ProfilePageContent({ currentUsername }) {
             </div>
           </div>
 
+          {profileData.isSelf && activeTab === "tagged" && (
+            <PendingTagsBanner
+              onResolved={() => {
+                setActiveTab("posts");
+                setTimeout(() => setActiveTab("tagged"), 50);
+              }}
+            />
+          )}
+
           {profileData.isBlocked ? (
             <div className="flex flex-col items-center gap-3 rounded-3xl border border-[#ece8de] bg-white px-6 py-12 text-center shadow-xs">
               <ShieldAlert className="h-7 w-7 text-[#dc2626]" />
@@ -1107,21 +1166,32 @@ function ProfilePageContent({ currentUsername }) {
           onToggleFollow={async (targetUsername) => {
             try {
               const res = await toggleFollowUser(targetUsername);
-              if (isSelf) {
+              if (profileData.isSelf) {
                 setProfileData((prev) => ({
                   ...prev,
                   followingCount: res.followingCount ?? prev.followingCount,
                 }));
               }
-              const targetHandle = profileData.username || currentUsername;
-              const [followersData, followingData] = await Promise.all([
-                fetchUserFollowers(targetHandle),
-                fetchUserFollowing(targetHandle),
-              ]);
-              setFollowersList(Array.isArray(followersData) ? followersData : []);
-              setFollowingList(Array.isArray(followingData) ? followingData : []);
+              const updateEntry = (u) =>
+                u.username === targetUsername
+                  ? {
+                      ...u,
+                      isFollowing: Boolean(res.isFollowing),
+                      hasPendingRequest: Boolean(res.hasPendingRequest),
+                    }
+                  : u;
+              setFollowersList((prev) => prev.map(updateEntry));
+              if (profileData.isSelf && !res.isFollowing && !res.hasPendingRequest) {
+                setFollowingList((prev) =>
+                  prev.filter((u) => u.username !== targetUsername)
+                );
+              } else {
+                setFollowingList((prev) => prev.map(updateEntry));
+              }
+              return res;
             } catch (err) {
               console.error("Failed to toggle follow in modal:", err);
+              return null;
             }
           }}
           onClose={() => setShowFollowersModal(false)}
@@ -1129,7 +1199,7 @@ function ProfilePageContent({ currentUsername }) {
       )}
 
       {/* 3. Post Detail / Viewer Modal (Like & Comments, Double Tap) */}
-      {selectedPost && (
+      {selectedPost && (selectedPost._id || selectedPost.id) && (
         <PostViewerModal
           key={selectedPost._id || selectedPost.id}
           isOpen={!!selectedPost}

@@ -27,6 +27,28 @@ const sessionSchema = new mongoose.Schema(
       default: null,
     },
 
+    revokedReason: {
+      type: String,
+      default: "",
+      maxlength: 200,
+    },
+
+    deviceInfo: {
+      deviceType: {
+        type: String,
+        enum: ["mobile", "tablet", "desktop", "unknown"],
+        default: "unknown",
+      },
+      os: { type: String, default: "Unknown", maxlength: 60 },
+      browser: { type: String, default: "Unknown", maxlength: 60 },
+      userAgent: { type: String, default: "Unknown device", maxlength: 300 },
+    },
+
+    approxLocation: {
+      city: { type: String, default: "", maxlength: 80 },
+      country: { type: String, default: "", maxlength: 80 },
+    },
+
     userAgent: {
       type: String,
       default: "Unknown device",

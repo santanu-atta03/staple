@@ -5,6 +5,12 @@ const FollowRequest = require("../follows/follow-request.model");
 const Follow = require("../follows/follow.model");
 const User = require("../users/user.model");
 const Restrict = require("../users/restrict.model");
+const Block = require("../users/block.model");
+const PushSubscription = require("./push-subscription.model");
+const NotificationPreference = require("./notification-preference.model");
+const webPushService = require("./web-push.service");
+const notificationDispatcher = require("./notification-dispatcher.service");
+const { getIO } = require("../../config/socket");
 
 // ─── Redis cache key helpers ───────────────────────────────────────────────────
 const unreadKey = (userId) => `notif:unread:${userId}`;
@@ -44,12 +50,20 @@ const createNotification = async ({
 }) => {
   if (recipientId.toString() === actorId.toString()) return null; // no self-notif
 
-  // Suppress notifications from restricted users
-  const isRestricted = await Restrict.exists({
-    restricterId: recipientId,
-    restrictedId: actorId,
-  }).catch(() => false);
-  if (isRestricted) return null;
+  // Suppress notifications from blocked or restricted users
+  const [isRestricted, isBlocked] = await Promise.all([
+    Restrict.exists({
+      restricterId: recipientId,
+      restrictedId: actorId,
+    }).catch(() => false),
+    Block.exists({
+      $or: [
+        { blockerId: recipientId, blockedId: actorId },
+        { blockerId: actorId, blockedId: recipientId },
+      ],
+    }).catch(() => false),
+  ]);
+  if (isRestricted || isBlocked) return null;
 
   // Respect user notification preferences
   const [prefs, recipientSettings] = await Promise.all([
@@ -64,6 +78,9 @@ const createNotification = async ({
     FOLLOW: "newFollowers",
     FOLLOW_REQUEST: "followRequests",
     MENTION: "mentions",
+    TAG_REQUEST: "mentions",
+    TAGGED_IN_POST: "mentions",
+    TAG_APPROVED: "mentions",
     MESSAGE: "messages",
     STORY_REACTION: "storyNotifications",
     STORY_REPLY: "storyNotifications",
@@ -121,43 +138,81 @@ const removeSocialNotification = async (recipientId, actorId, type) => {
 };
 
 // ─── List notifications with cursor pagination ────────────────────────────────
-const listNotifications = async (userId, { tab = "all", before = null, limit = 20 } = {}) => {
+const listNotifications = async (
+  userId,
+  { tab = "all", filter = null, before = null, cursor = null, limit = 20 } = {}
+) => {
   const query = { recipientId: userId };
 
-  // Tab filtering
+  // Tab / filter support
+  const activeFilter = filter || tab || "all";
   const tabMap = {
-    likes: ["LIKE", "COMMENT_LIKE"],
-    comments: ["COMMENT", "REPLY"],
-    mentions: ["MENTION"],
-    following: ["FOLLOW", "FOLLOW_REQUEST", "FOLLOW_ACCEPT"],
+    likes: ["LIKE", "COMMENT_LIKE", "like", "reaction"],
+    comments: ["COMMENT", "REPLY", "comment", "reply"],
+    mentions: ["MENTION", "TAG_REQUEST", "TAGGED_IN_POST", "TAG_APPROVED", "mention", "tag_request", "tagged"],
+    following: ["FOLLOW", "FOLLOW_REQUEST", "FOLLOW_ACCEPT", "follow", "follow_request"],
+    monetization: ["subscription_new", "tip_received", "payout_status", "CREATOR_MILESTONE"],
+    system: ["VERIFICATION_APPROVED", "VERIFICATION_REJECTED", "VERIFICATION_REVOKED", "verification_status", "security_alert", "system"],
   };
-  if (tab !== "all" && tabMap[tab]) {
-    query.type = { $in: tabMap[tab] };
+  if (activeFilter === "unread") {
+    query.isRead = false;
+  } else if (activeFilter !== "all" && tabMap[activeFilter]) {
+    query.type = { $in: tabMap[activeFilter] };
   }
 
-  // Cursor pagination (createdAt desc)
-  if (before) {
-    try {
-      const pivot = new Date(before);
+  // Cursor pagination (createdAt desc or _id)
+  const pivotRaw = cursor || before;
+  if (pivotRaw) {
+    if (mongoose.isValidObjectId(pivotRaw)) {
+      query._id = { $lt: new mongoose.Types.ObjectId(pivotRaw) };
+    } else {
+      const pivot = new Date(pivotRaw);
       if (!isNaN(pivot)) query.createdAt = { $lt: pivot };
-    } catch {}
+    }
   }
 
-  const notifications = await Notification.find(query)
-    .sort({ createdAt: -1 })
-    .limit(limit + 1)
-    .populate("actorId", "username fullName avatar isPrivate")
-    .populate({ path: "entityId", select: "media caption thumbnailUrl", strictPopulate: false })
-    .lean();
+  const [notifications, unreadCount, unseenCount] = await Promise.all([
+    Notification.find(query)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .populate("actorId", "username fullName avatar isPrivate verification")
+      .populate("actorIds", "username fullName avatar verification")
+      .populate("latestActorId", "username fullName avatar verification")
+      .populate({ path: "entityId", select: "media caption thumbnailUrl", strictPopulate: false })
+      .lean(),
+    getUnreadCount(userId),
+    Notification.countDocuments({ recipientId: userId, isSeen: false }),
+  ]);
 
   const hasMore = notifications.length > limit;
   if (hasMore) notifications.pop();
 
   return {
     notifications,
+    unreadCount,
+    unseenCount,
     hasMore,
-    nextCursor: hasMore && notifications.length ? notifications[notifications.length - 1].createdAt.toISOString() : null,
+    nextCursor:
+      hasMore && notifications.length
+        ? notifications[notifications.length - 1].createdAt.toISOString()
+        : null,
   };
+};
+
+const getUnreadAndUnseenCounts = async (userId) => {
+  const [unreadCount, unseenCount] = await Promise.all([
+    getUnreadCount(userId),
+    Notification.countDocuments({ recipientId: userId, isSeen: false }),
+  ]);
+  return { unreadCount, unseenCount };
+};
+
+const markAllSeen = async (userId) => {
+  await Notification.updateMany(
+    { recipientId: userId, isSeen: false },
+    { $set: { isSeen: true } }
+  );
+  return getUnreadAndUnseenCounts(userId);
 };
 
 // ─── Mark a single notification read ─────────────────────────────────────────
@@ -165,8 +220,8 @@ const markNotificationRead = async (notifId, userId) => {
   if (!mongoose.isValidObjectId(notifId)) return null;
   const doc = await Notification.findOneAndUpdate(
     { _id: notifId, recipientId: userId },
-    { $set: { isRead: true } },
-    { new: true }
+    { $set: { isRead: true, readAt: new Date(), isSeen: true } },
+    { returnDocument: "after" }
   );
   if (doc) await invalidateUnreadCache(userId);
   return doc;
@@ -176,9 +231,13 @@ const markNotificationRead = async (notifId, userId) => {
 const markAllAsRead = async (userId) => {
   await Notification.updateMany(
     { recipientId: userId, isRead: false },
-    { $set: { isRead: true } }
+    { $set: { isRead: true, readAt: new Date(), isSeen: true } }
   );
   await redis.set(unreadKey(userId.toString()), 0, "EX", 600);
+  try {
+    const io = getIO();
+    if (io) io.to(`user:${userId.toString()}`).emit("notification:read_all", { unreadCount: 0 });
+  } catch {}
 };
 
 // ─── Delete a single notification (ownership enforced) ───────────────────────
@@ -366,11 +425,148 @@ const updateNotifPrefs = async (userId, prefs) => {
   return merged;
 };
 
+// ─── Phase 28: Push Subscriptions, Channel Preferences & Unsubscribe ──────────
+const subscribePush = async ({
+  userId,
+  endpoint,
+  keys = {},
+  fcmToken = "",
+  deviceId = "web-default",
+  platform = "web",
+  browser = "",
+  userAgent = "",
+}) => {
+  const doc = await PushSubscription.findOneAndUpdate(
+    { endpoint },
+    {
+      $set: {
+        userId,
+        deviceId,
+        platform,
+        browser,
+        keys: { p256dh: keys.p256dh || "", auth: keys.auth || "" },
+        fcmToken: fcmToken || "",
+        isActive: true,
+        failureCount: 0,
+        userAgent,
+      },
+    },
+    { upsert: true, returnDocument: "after" }
+  ).lean();
+  return doc;
+};
+
+const unsubscribePush = async ({ userId, endpoint = null, deviceId = null }) => {
+  const query = { userId };
+  if (endpoint) query.endpoint = endpoint;
+  else if (deviceId) query.deviceId = deviceId;
+  const res = await PushSubscription.updateMany(query, {
+    $set: { isActive: false },
+  });
+  return { deactivated: res.modifiedCount || 0 };
+};
+
+const listPushDevices = async (userId) => {
+  return PushSubscription.find({ userId, isActive: true })
+    .select("deviceId platform browser lastDeliveredAt createdAt endpoint")
+    .sort({ updatedAt: -1 })
+    .lean();
+};
+
+const sendTestPush = async (userId) => {
+  return webPushService.sendPushToUser({
+    userId,
+    title: "Staple Test Notification",
+    body: "Push notifications are active on this device.",
+    tag: "staple-test-push",
+    data: { url: "/settings/notifications" },
+    templateOrEvent: "test_push",
+  });
+};
+
+const getPreferences = async (userId) => {
+  return notificationDispatcher.getOrCreatePreference(userId);
+};
+
+const updatePreferences = async (userId, updates = {}) => {
+  const pref = await notificationDispatcher.getOrCreatePreference(userId);
+
+  if (updates.globalPauseUntil !== undefined) {
+    pref.globalPauseUntil = updates.globalPauseUntil
+      ? new Date(updates.globalPauseUntil)
+      : null;
+  }
+  if (updates.quietHours) {
+    pref.quietHours = {
+      ...(pref.quietHours?.toObject?.() || pref.quietHours || {}),
+      ...updates.quietHours,
+    };
+  }
+  if (updates.emailDigest) {
+    pref.emailDigest = {
+      ...(pref.emailDigest?.toObject?.() || pref.emailDigest || {}),
+      ...updates.emailDigest,
+    };
+  }
+  if (updates.channels) {
+    for (const [cat, vals] of Object.entries(updates.channels)) {
+      if (!pref.channels[cat]) continue;
+      pref.channels[cat] = {
+        inApp: vals.inApp !== undefined ? Boolean(vals.inApp) : pref.channels[cat].inApp,
+        push: vals.push !== undefined ? Boolean(vals.push) : pref.channels[cat].push,
+        email:
+          cat === "accountAndSecurity"
+            ? true // Mandatory security emails cannot be disabled
+            : vals.email !== undefined
+            ? Boolean(vals.email)
+            : pref.channels[cat].email,
+      };
+    }
+  }
+
+  await pref.save();
+  return pref;
+};
+
+const unsubscribeByToken = async ({ token, category = "all" }) => {
+  if (!token) {
+    const err = new Error("Missing unsubscribe token");
+    err.statusCode = 400;
+    throw err;
+  }
+  const pref = await NotificationPreference.findOne({ unsubscribeToken: token });
+  if (!pref) {
+    const err = new Error("Invalid or expired unsubscribe token");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (category === "digest") {
+    pref.emailDigest.frequency = "off";
+  } else if (category !== "all" && pref.channels[category]) {
+    if (category !== "accountAndSecurity") {
+      pref.channels[category].email = false;
+    }
+  } else {
+    for (const cat of Object.keys(pref.channels.toObject ? pref.channels.toObject() : pref.channels)) {
+      if (cat !== "accountAndSecurity" && pref.channels[cat]) {
+        pref.channels[cat].email = false;
+      }
+    }
+    pref.emailDigest.frequency = "off";
+  }
+
+  await pref.save();
+  return { unsubscribed: true, category };
+};
+
 module.exports = {
   createNotification,
   removeSocialNotification,
   listNotifications,
   getUnreadCount,
+  getUnreadAndUnseenCounts,
+  markAllSeen,
   markNotificationRead,
   markAllAsRead,
   deleteNotification,
@@ -379,4 +575,11 @@ module.exports = {
   getSidebarData,
   getNotifPrefs,
   updateNotifPrefs,
+  subscribePush,
+  unsubscribePush,
+  listPushDevices,
+  sendTestPush,
+  getPreferences,
+  updatePreferences,
+  unsubscribeByToken,
 };

@@ -28,7 +28,7 @@ export default function RichText({ text = "", className = "" }) {
           return (
             <Link
               key={idx}
-              to={`/explore?q=${encodeURIComponent("#" + tag)}`}
+              to={`/hashtag/${encodeURIComponent(tag.toLowerCase())}`}
               onClick={(e) => e.stopPropagation()}
               className="font-medium text-[#1863dc] hover:underline"
             >

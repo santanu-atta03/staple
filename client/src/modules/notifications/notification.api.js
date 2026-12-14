@@ -56,3 +56,36 @@ export const updateNotifPrefs = async (prefs) => {
   const { data } = await api.patch("/notifications/prefs", prefs);
   return data.prefs;
 };
+
+// ─── Phase 28: Channel Matrix, Push Devices & Seen Sync ───────────────────────
+export const markNotificationsSeen = async () => {
+  const { data } = await api.patch("/notifications/mark-seen");
+  return data;
+};
+
+export const fetchNotificationPreferences = async () => {
+  const { data } = await api.get("/notifications/preferences");
+  return data.preferences;
+};
+
+export const updateNotificationPreferences = async (payload) => {
+  const { data } = await api.patch("/notifications/preferences", payload);
+  return data.preferences;
+};
+
+export const fetchPushDevices = async () => {
+  const { data } = await api.get("/notifications/push/devices");
+  return data.devices || [];
+};
+
+export const removePushDevice = async (endpoint) => {
+  const { data } = await api.delete("/notifications/push/unsubscribe", {
+    data: { endpoint },
+  });
+  return data;
+};
+
+export const sendTestPushNotification = async () => {
+  const { data } = await api.post("/notifications/push/test");
+  return data;
+};

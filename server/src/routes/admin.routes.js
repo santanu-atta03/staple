@@ -5,6 +5,8 @@ const rateLimit = require('express-rate-limit');
 const authenticate = require('../middleware/auth.middleware');
 const { createAdminAuth } = require('../middleware/adminAuth.middleware');
 const ctrl = require('../modules/admin/adminController');
+const proCtrl = require('../modules/professional/professional.controller');
+const secCtrl = require('../modules/security/security.controller');
 
 const router = express.Router();
 
@@ -54,5 +56,17 @@ router.patch('/reports/:reportId', createAdminAuth(MANAGE_CONTENT), ctrl.updateR
 // Platform settings
 router.get('/settings', ctrl.getSettings);
 router.patch('/settings', createAdminAuth(SUPER_ADMIN_ONLY), ctrl.updateSettings);
+
+// Verification review queue
+router.get('/verification/requests', createAdminAuth(['SuperAdmin', 'Admin']), proCtrl.adminListVerificationRequests);
+router.patch('/verification/requests/:requestId/review', createAdminAuth(['SuperAdmin', 'Admin']), proCtrl.adminReviewVerificationRequest);
+router.patch('/verification/users/:userId/revoke', createAdminAuth(['SuperAdmin', 'Admin']), proCtrl.adminRevokeVerification);
+
+// Trust & Safety moderation queue + blocklist
+router.get('/moderation/reports', createAdminAuth(MANAGE_CONTENT), secCtrl.adminListReports);
+router.patch('/moderation/reports/:reportId/resolve', createAdminAuth(MANAGE_CONTENT), secCtrl.adminResolveReport);
+router.get('/moderation/blocklist', createAdminAuth(MANAGE_CONTENT), secCtrl.adminListBlocklist);
+router.post('/moderation/blocklist', createAdminAuth(MANAGE_CONTENT), secCtrl.adminAddBlocklist);
+router.delete('/moderation/blocklist/:id', createAdminAuth(MANAGE_CONTENT), secCtrl.adminRemoveBlocklist);
 
 module.exports = router;

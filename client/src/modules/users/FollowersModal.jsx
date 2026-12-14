@@ -29,8 +29,9 @@ export default function FollowersModal({
     if (isOpen) {
       setTab(initialTab);
       setSearch("");
+      setFollowMap({});
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, username]);
 
   if (!isOpen) return null;
 
@@ -44,13 +45,28 @@ export default function FollowersModal({
   });
 
   const handleToggle = async (user) => {
-    const isNowFollowing = followMap[user.username] !== undefined
-      ? !followMap[user.username]
-      : !user.isFollowing;
-
-    setFollowMap((prev) => ({ ...prev, [user.username]: isNowFollowing }));
+    const prevState = followMap[user.username] || {
+      isFollowing: Boolean(user.isFollowing),
+      hasPendingRequest: Boolean(user.hasPendingRequest),
+    };
+    setFollowMap((prev) => ({
+      ...prev,
+      [user.username]: {
+        isFollowing: !prevState.isFollowing && !prevState.hasPendingRequest,
+        hasPendingRequest: false,
+      },
+    }));
     if (onToggleFollow) {
-      await onToggleFollow(user.username);
+      const res = await onToggleFollow(user.username);
+      if (res) {
+        setFollowMap((prev) => ({
+          ...prev,
+          [user.username]: {
+            isFollowing: Boolean(res.isFollowing),
+            hasPendingRequest: Boolean(res.hasPendingRequest),
+          },
+        }));
+      }
     }
   };
 
@@ -124,11 +140,11 @@ export default function FollowersModal({
           ) : (
             <>
               {filteredList.map((u) => {
-                const isFollowing =
-                  followMap[u.username] !== undefined
-                    ? followMap[u.username]
-                    : !!u.isFollowing;
-                const isRequested = Boolean(u.hasPendingRequest && !isFollowing);
+                const override = followMap[u.username];
+                const isFollowing = override ? override.isFollowing : Boolean(u.isFollowing);
+                const isRequested = override
+                  ? override.hasPendingRequest && !override.isFollowing
+                  : Boolean(u.hasPendingRequest && !isFollowing);
 
                 return (
                   <div

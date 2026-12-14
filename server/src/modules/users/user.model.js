@@ -190,6 +190,115 @@ const userSchema = new mongoose.Schema(
       },
     },
 
+    tagPrivacy: {
+      type: String,
+      enum: ["everyone", "followers", "none"],
+      default: "everyone",
+    },
+
+    requireTagApproval: {
+      type: Boolean,
+      default: false,
+    },
+
+    accountType: {
+      type: String,
+      enum: ["personal", "creator", "business"],
+      default: "personal",
+      index: true,
+    },
+
+    professionalProfile: {
+      category: { type: String, trim: true, maxlength: 80, default: "" },
+      displayCategoryOnProfile: { type: Boolean, default: true },
+      displayContactInfoOnProfile: { type: Boolean, default: false },
+      publicEmail: { type: String, trim: true, lowercase: true, maxlength: 120, default: "" },
+      publicPhone: { type: String, trim: true, maxlength: 30, default: "" },
+      businessAddress: {
+        city: { type: String, trim: true, maxlength: 80, default: "" },
+        state: { type: String, trim: true, maxlength: 80, default: "" },
+        country: { type: String, trim: true, maxlength: 80, default: "" },
+      },
+      actionButtons: {
+        type: [
+          {
+            type: {
+              type: String,
+              enum: [
+                "book_now",
+                "order_food",
+                "reserve",
+                "view_shop",
+                "get_quote",
+                "learn_more",
+                "email",
+                "call",
+              ],
+              required: true,
+            },
+            label: { type: String, trim: true, maxlength: 40, required: true },
+            url: { type: String, trim: true, maxlength: 500, required: true },
+            isActive: { type: Boolean, default: true },
+          },
+        ],
+        default: [],
+      },
+      switchedAt: { type: Date, default: null },
+    },
+
+    verification: {
+      isVerified: { type: Boolean, default: false, index: true },
+      badgeType: {
+        type: String,
+        enum: ["none", "creator", "business", "official"],
+        default: "none",
+      },
+      verifiedAt: { type: Date, default: null },
+      verifiedByAdminId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null,
+      },
+      revokedAt: { type: Date, default: null },
+      revocationReason: { type: String, default: null },
+    },
+
+    twoFactor: {
+      enabled: { type: Boolean, default: false },
+      secretEncrypted: { type: String, select: false, default: null },
+      pendingSecretEncrypted: { type: String, select: false, default: null },
+      backupCodes: {
+        type: [
+          {
+            codeHash: { type: String, required: true },
+            used: { type: Boolean, default: false },
+            usedAt: { type: Date, default: null },
+          },
+        ],
+        select: false,
+        default: [],
+      },
+      enabledAt: { type: Date, default: null },
+    },
+
+    accountStatus: {
+      state: {
+        type: String,
+        enum: ["active", "restricted", "suspended", "banned"],
+        default: "active",
+        index: true,
+      },
+      reason: { type: String, default: "" },
+      restrictedUntil: { type: Date, default: null },
+      trustScore: { type: Number, default: 100, min: 0, max: 100 },
+      strikeCount: { type: Number, default: 0, min: 0 },
+    },
+
+    hiddenWords: {
+      type: [String],
+      default: [],
+    },
+
     notificationChannels: {
       pushNotifications: { type: Boolean, default: true },
       emailNotifications: { type: Boolean, default: false },

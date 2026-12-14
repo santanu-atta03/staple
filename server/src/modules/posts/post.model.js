@@ -30,6 +30,12 @@ const postSchema = new mongoose.Schema(
       default: [],
     },
 
+    hashtags: {
+      type: [String],
+      default: [],
+      index: true,
+    },
+
     taggedUsers: [
       {
         type: mongoose.Schema.Types.ObjectId,
@@ -45,6 +51,20 @@ const postSchema = new mongoose.Schema(
       },
     ],
 
+    mentionMetadata: [
+      {
+        userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        username: { type: String },
+        startIndex: { type: Number },
+        endIndex: { type: Number },
+      },
+    ],
+
+    hasMediaTags: {
+      type: Boolean,
+      default: false,
+    },
+
     location: {
       type: String,
       maxlength: 120,
@@ -55,6 +75,16 @@ const postSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+
+    reactionCounts: {
+      like: { type: Number, default: 0, min: 0 },
+      love: { type: Number, default: 0, min: 0 },
+      haha: { type: Number, default: 0, min: 0 },
+      wow: { type: Number, default: 0, min: 0 },
+      sad: { type: Number, default: 0, min: 0 },
+      fire: { type: Number, default: 0, min: 0 },
+      clap: { type: Number, default: 0, min: 0 },
     },
 
     commentsCount: {
@@ -69,9 +99,33 @@ const postSchema = new mongoose.Schema(
       min: 0,
     },
 
+    repostsCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    viewsCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    repostOf: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Post",
+      default: null,
+    },
+
     hideLikesCount: {
       type: Boolean,
       default: false,
+    },
+
+    commentFilterMode: {
+      type: String,
+      enum: ["everyone", "followers", "following", "none"],
+      default: "everyone",
     },
 
     visibility: {

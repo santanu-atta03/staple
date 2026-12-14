@@ -1,15 +1,39 @@
+const { z } = require("zod");
 const notifService = require("./notification.service");
+const webPushService = require("./web-push.service");
+
+const subscribeSchema = z.object({
+  endpoint: z.string().url(),
+  keys: z
+    .object({
+      p256dh: z.string().optional(),
+      auth: z.string().optional(),
+    })
+    .optional(),
+  fcmToken: z.string().optional(),
+  deviceId: z.string().max(120).optional(),
+  platform: z.enum(["web", "android", "ios", "desktop"]).optional(),
+  browser: z.string().max(80).optional(),
+});
 
 // ─── List notifications ───────────────────────────────────────────────────────
 const listNotifications = async (req, res, next) => {
   try {
     const userId = req.user?.id || req.user?._id;
     const tab = req.query.tab || "all";
+    const filter = req.query.filter || null;
     const before = req.query.before || null;
+    const cursor = req.query.cursor || null;
     const limit = Math.min(parseInt(req.query.limit) || 20, 50);
 
-    const result = await notifService.listNotifications(userId, { tab, before, limit });
-    res.json({ success: true, tab, ...result });
+    const result = await notifService.listNotifications(userId, {
+      tab,
+      filter,
+      before,
+      cursor,
+      limit,
+    });
+    res.json({ success: true, tab: filter || tab, ...result });
   } catch (err) {
     next(err);
   }
@@ -19,8 +43,18 @@ const listNotifications = async (req, res, next) => {
 const unreadCount = async (req, res, next) => {
   try {
     const userId = req.user?.id || req.user?._id;
-    const count = await notifService.getUnreadCount(userId);
-    res.json({ success: true, unreadCount: count });
+    const counts = await notifService.getUnreadAndUnseenCounts(userId);
+    res.json({ success: true, ...counts });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const markSeen = async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const counts = await notifService.markAllSeen(userId);
+    res.json({ success: true, ...counts });
   } catch (err) {
     next(err);
   }
@@ -141,9 +175,101 @@ const updatePrefs = async (req, res, next) => {
   }
 };
 
+const getVapidPublicKey = (req, res) => {
+  res.json({ success: true, publicKey: webPushService.getVapidPublicKey() });
+};
+
+const subscribePush = async (req, res, next) => {
+  try {
+    const parsed = subscribeSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        message: parsed.error.issues?.[0]?.message || "Invalid push subscription",
+      });
+    }
+    const userId = req.user?.id || req.user?._id;
+    const subscription = await notifService.subscribePush({
+      userId,
+      ...parsed.data,
+      userAgent: req.headers["user-agent"] || "",
+    });
+    res.status(201).json({ success: true, subscription });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const unsubscribePush = async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const { endpoint, deviceId } = req.body || req.query || {};
+    const result = await notifService.unsubscribePush({ userId, endpoint, deviceId });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const listPushDevices = async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const devices = await notifService.listPushDevices(userId);
+    res.json({ success: true, devices });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const sendTestPush = async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const result = await notifService.sendTestPush(userId);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const getPreferences = async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const preferences = await notifService.getPreferences(userId);
+    res.json({ success: true, preferences });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const updatePreferences = async (req, res, next) => {
+  try {
+    const userId = req.user?.id || req.user?._id;
+    const preferences = await notifService.updatePreferences(userId, req.body);
+    res.json({ success: true, preferences });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const unsubscribeEmail = async (req, res, next) => {
+  try {
+    const token = req.query.token || req.body?.token;
+    const category = req.query.category || req.body?.category || "all";
+    const result = await notifService.unsubscribeByToken({ token, category });
+    res.json({
+      success: true,
+      message: "You have been unsubscribed from these email notifications.",
+      ...result,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
   listNotifications,
   unreadCount,
+  markSeen,
   readAll,
   markSingleRead,
   deleteNotification,
@@ -152,4 +278,12 @@ module.exports = {
   getSidebar,
   getPrefs,
   updatePrefs,
+  getVapidPublicKey,
+  subscribePush,
+  unsubscribePush,
+  listPushDevices,
+  sendTestPush,
+  getPreferences,
+  updatePreferences,
+  unsubscribeEmail,
 };

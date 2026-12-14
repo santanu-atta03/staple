@@ -35,15 +35,18 @@ const publicUser = (user) => ({
 });
 
 const createSession = async (userId, meta = {}) => {
+  const sessionService = require("../security/session.service");
   const refreshToken = generateRefreshToken();
   const rememberMe = meta.rememberMe !== false;
   const days = rememberMe ? Math.max(REFRESH_DAYS, 7) : 1;
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  const ua = String(meta.userAgent || "Unknown device").slice(0, 300);
   const session = await Session.create({
     userId,
     refreshTokenHash: hashToken(refreshToken),
     expiresAt,
-    userAgent: String(meta.userAgent || "Unknown device").slice(0, 300),
+    userAgent: ua,
+    deviceInfo: sessionService.parseDeviceInfo(ua),
     ipAddress: String(meta.ipAddress || "").slice(0, 100),
     lastActiveAt: new Date(),
     rememberMe,
@@ -98,7 +101,7 @@ const loginUser = async (identity, password, meta = {}) => {
     throw error;
   }
 
-  if (user.isSuspended) {
+  if (user.isSuspended || user.accountStatus?.state === "suspended" || user.accountStatus?.state === "banned") {
     const error = new Error("Your account has been suspended. Please contact support.");
     error.status = 403;
     throw error;
@@ -110,8 +113,19 @@ const loginUser = async (identity, password, meta = {}) => {
     throw error;
   }
 
+  if (user.twoFactor?.enabled) {
+    const twoFactorService = require("../security/two-factor.service");
+    return {
+      requiresTwoFactor: true,
+      preAuthToken: twoFactorService.signPreAuthToken(user._id),
+    };
+  }
+
   user.lastLoginAt = new Date();
   await user.save();
+
+  const sessionService = require("../security/session.service");
+  sessionService.recordLoginAudit({ userId: user._id, meta }).catch(() => {});
 
   store.initializeUser(user);
   return {
@@ -442,6 +456,7 @@ const resetPasswordWithOTP = async (email, otp, newPassword) => {
 };
 
 module.exports = {
+  createSession,
   completeRegistration,
   loginUser,
   oauthLogin,

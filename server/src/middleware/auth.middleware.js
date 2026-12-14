@@ -46,30 +46,38 @@ const authenticate = async (req, res, next) => {
           _id: decoded.sub,
           isActive: true,
           emailVerified: true,
-        }).select("_id username email fullName avatar bio emailVerified role adminRoles isSuspended"),
+        }).select("_id username email fullName avatar bio emailVerified role adminRoles isSuspended accountStatus"),
       ]);
 
-      if (session && user) {
-        req.user = {
-          id: user._id.toString(),
-          _id: user._id.toString(),
-          username: user.username,
-          email: user.email,
-          name: user.fullName || user.username,
-          fullName: user.fullName,
-          avatar: user.avatar || "/default-avatar.svg",
-          bio: user.bio || "",
-          emailVerified: user.emailVerified,
-          role: user.role,
-          adminRoles: user.adminRoles || [],
-          isSuspended: user.isSuspended || false,
-          sessionId: session._id.toString(),
-        };
-        store.initializeUser(req.user);
-        return next();
+      if (!session || !user) {
+        return reject(res, 401, "Session expired or revoked");
       }
+
+      const accState = user.accountStatus?.state || "active";
+      if (user.isSuspended || accState === "suspended" || accState === "banned") {
+        return reject(res, 403, "Your account has been suspended or banned");
+      }
+
+      req.user = {
+        id: user._id.toString(),
+        _id: user._id.toString(),
+        username: user.username,
+        email: user.email,
+        name: user.fullName || user.username,
+        fullName: user.fullName,
+        avatar: user.avatar || "/default-avatar.svg",
+        bio: user.bio || "",
+        emailVerified: user.emailVerified,
+        role: user.role,
+        adminRoles: user.adminRoles || [],
+        isSuspended: user.isSuspended || false,
+        accountStatus: user.accountStatus || { state: "active" },
+        sessionId: session._id.toString(),
+      };
+      store.initializeUser(req.user);
+      return next();
     } catch (dbError) {
-      // Fall through to store fallback
+      return reject(res, 401, "Authentication verification failed");
     }
   }
 

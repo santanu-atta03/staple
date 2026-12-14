@@ -23,6 +23,9 @@ const initSocket = (httpServer) => {
       origin: process.env.FRONTEND_URL || "http://localhost:5173",
       credentials: true,
     },
+    maxHttpBufferSize: 1e6,
+    pingTimeout: 20000,
+    pingInterval: 25000,
   });
 
   io.use(async (socket, next) => {
@@ -59,6 +62,7 @@ const initSocket = (httpServer) => {
       if (!session || !user) return next(new Error("Session expired"));
 
       socket.userId = user._id.toString();
+      socket.sessionId = decoded.sessionId.toString();
       socket.showActiveStatus = user.privacySettings?.activeStatus !== false;
       return next();
     } catch (error) {
@@ -90,6 +94,27 @@ const initSocket = (httpServer) => {
       }
     });
     socket.on("post:leave", (postId) => socket.leave(`post:${postId}`));
+
+    socket.on("engagement:join", async ({ targetType, targetId }) => {
+      try {
+        if (!targetType || !mongoose.isValidObjectId(targetId)) return;
+        if (targetType === "Post" || targetType === "Reel") {
+          const post = await Post.findById(targetId)
+            .select("authorId visibility isDeleted")
+            .lean();
+          if (await canViewPost(post, socket.userId)) {
+            socket.join(`engagement:${targetType}:${targetId}`);
+          }
+        } else {
+          socket.join(`engagement:${targetType}:${targetId}`);
+        }
+      } catch {}
+    });
+    socket.on("engagement:leave", ({ targetType, targetId }) => {
+      if (targetType && targetId) {
+        socket.leave(`engagement:${targetType}:${targetId}`);
+      }
+    });
 
     socket.on("chat:join", async (chatId) => {
       try {

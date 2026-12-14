@@ -23,6 +23,8 @@ import api from "../api/axios";
 import { createNewPost } from "../modules/Home/home.api";
 import ImageEditorModal from "./ImageEditorModal";
 import MediaLibraryModal from "../modules/media/MediaLibraryModal";
+import MentionHashtagInput from "../modules/tagging/MentionHashtagInput";
+import MediaTagOverlay from "../modules/tagging/MediaTagOverlay";
 
 export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
   const { user } = useAuth();
@@ -34,6 +36,8 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
   const [showFeelings, setShowFeelings] = useState(false);
   const [visibility, setVisibility] = useState("public");
   const [mediaList, setMediaList] = useState([]);
+  const [mediaTags, setMediaTags] = useState([]);
+  const [taggingIndex, setTaggingIndex] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState("");
@@ -155,6 +159,7 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
         media: mediaList,
         tags: extractedTags,
         taggedUsers,
+        mediaTags,
         location: location.trim(),
         visibility,
         isDraft: asDraft,
@@ -231,12 +236,12 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
             </div>
           </div>
 
-          {/* Text Area */}
-          <textarea
+          {/* Text Area with live @mention and #hashtag autocomplete */}
+          <MentionHashtagInput
             rows={4}
             value={content}
-            onChange={(e) => setContent(e.target.value)}
-            placeholder="Share an essay, thought, architectural detail, or question..."
+            onChange={setContent}
+            placeholder="Share an essay, thought, architectural detail, or question... (type @ or #)"
             className="w-full rounded-2xl border border-[#ece8de] bg-[#fdfcf9] p-3.5 text-[14px] leading-relaxed text-neutral-900 placeholder-neutral-400 focus:border-black focus:outline-none"
           />
 
@@ -251,7 +256,49 @@ export default function GlobalPostModal({ isOpen, onClose, onPostCreated }) {
                     ) : (
                       <img src={m.url} alt={m.alt || "Attached"} className="h-full w-full object-cover" />
                     )}
-                    <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                    {taggingIndex === idx && (
+                      <MediaTagOverlay
+                        editable
+                        mediaIndex={idx}
+                        tags={mediaTags}
+                        onAddTag={(newTag) =>
+                          setMediaTags((prev) => [
+                            ...prev.filter(
+                              (t) =>
+                                !(
+                                  t.taggedUserId === newTag.taggedUserId &&
+                                  t.mediaIndex === newTag.mediaIndex
+                                )
+                            ),
+                            newTag,
+                          ])
+                        }
+                        onRemoveTag={(rem) =>
+                          setMediaTags((prev) =>
+                            prev.filter(
+                              (t) =>
+                                !(
+                                  t.taggedUserId === rem.taggedUserId &&
+                                  t.mediaIndex === rem.mediaIndex
+                                )
+                            )
+                          )
+                        }
+                      />
+                    )}
+                    <div className="absolute top-1.5 right-1.5 z-20 flex items-center gap-1">
+                      <button
+                        type="button"
+                        title={taggingIndex === idx ? "Done tagging" : "Tag people on media"}
+                        onClick={() => setTaggingIndex(taggingIndex === idx ? null : idx)}
+                        className={`flex h-6 items-center gap-1 rounded-full px-2 text-[10px] font-semibold transition ${
+                          taggingIndex === idx
+                            ? "bg-blue-600 text-white"
+                            : "bg-black/70 text-white hover:bg-black"
+                        }`}
+                      >
+                        <Tag className="h-3 w-3" />
+                      </button>
                       {m.type !== "video" && (
                         <button
                           type="button"

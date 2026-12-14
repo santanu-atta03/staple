@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, Users, FileText, MessageSquare, Flag,
-  BarChart2, Settings, ScrollText, LogOut, Menu, X, Shield
+  BarChart2, Settings, ScrollText, LogOut, Menu, X, Shield, BadgeCheck
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
@@ -12,6 +12,8 @@ const navItems = [
   { to: '/admin/posts', label: 'Posts', icon: FileText },
   { to: '/admin/comments', label: 'Comments', icon: MessageSquare },
   { to: '/admin/reports', label: 'Reports', icon: Flag },
+  { to: '/admin/moderation', label: 'Moderation', icon: Shield },
+  { to: '/admin/verification', label: 'Verification', icon: BadgeCheck },
   { to: '/admin/analytics', label: 'Analytics', icon: BarChart2 },
   { to: '/admin/settings', label: 'Settings', icon: Settings },
   { to: '/admin/audit-logs', label: 'Audit Logs', icon: ScrollText },

@@ -21,15 +21,41 @@ const exploreRoutes = require("./routes/explore.routes");
 const messageRoutes = require("./routes/message.routes");
 const settingsRoutes = require("./routes/settings.routes");
 const storyRoutes = require("./modules/stories/story.routes");
+const engagementRoutes = require("./modules/engagement/engagement.routes");
+const taggingRoutes = require("./modules/tagging/tagging.routes");
+const professionalRoutes = require("./modules/professional/professional.routes");
+const verificationRoutes = require("./modules/professional/verification.routes");
+const securityRoutes = require("./modules/security/security.routes");
+const reportsRoutes = require("./modules/security/reports.routes");
 
 const errorMiddleware = require("./middleware/error.middleware");
 
+const crypto = require("crypto");
 const app = express();
+
+// Request correlation ID for tracing & structured logs
+app.use((req, res, next) => {
+  const reqId = req.headers["x-request-id"] || crypto.randomUUID();
+  req.requestId = String(reqId);
+  res.setHeader("X-Request-Id", req.requestId);
+  next();
+});
+
+const allowedOrigins = (process.env.CORS_ORIGIN || process.env.FRONTEND_URL || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(
   cors({
-    origin: true,
+    origin: (origin, cb) => {
+      if (!origin || process.env.NODE_ENV !== "production" || allowedOrigins.length === 0) {
+        return cb(null, true);
+      }
+      if (allowedOrigins.includes(origin)) return cb(null, true);
+      return cb(new Error("Origin not allowed by CORS"));
+    },
     credentials: true,
   })
 );
@@ -37,6 +63,27 @@ app.use(
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
+
+// Strip MongoDB operator injection keys ($gt, $ne, $where, etc.) from req.body & req.query
+const stripOperators = (obj) => {
+  if (!obj || typeof obj !== "object") return;
+  if (Array.isArray(obj)) {
+    for (const item of obj) stripOperators(item);
+    return;
+  }
+  for (const key of Object.keys(obj)) {
+    if (key.startsWith("$") || key.includes(".")) {
+      delete obj[key];
+    } else {
+      stripOperators(obj[key]);
+    }
+  }
+};
+app.use((req, res, next) => {
+  stripOperators(req.body);
+  stripOperators(req.query);
+  next();
+});
 
 // Static uploads serving with browser/CDN cache headers
 const path = require("path");
@@ -56,8 +103,8 @@ app.get("/", (req, res) => {
   });
 });
 
-// Modular Routes supported on both /api/v1 and /api
-app.use(["/api/v1/health", "/api/health"], healthRoutes);
+// Modular Routes supported on /health, /api/v1 and /api
+app.use(["/health", "/api/v1/health", "/api/health"], healthRoutes);
 app.use(["/api/v1/auth", "/api/auth"], authRoutes);
 app.use(["/api/v1/users", "/api/users"], authMeRoutes);
 app.use(["/api/v1/users", "/api/users"], userRoutes);
@@ -72,6 +119,12 @@ app.use(["/api/v1/explore", "/api/explore"], exploreRoutes);
 app.use(["/api/v1/messages", "/api/messages"], messageRoutes);
 app.use(["/api/v1/settings", "/api/settings"], settingsRoutes);
 app.use(["/api/v1/stories", "/api/stories"], storyRoutes);
+app.use(["/api/v1/engagement", "/api/engagement"], engagementRoutes);
+app.use(["/api/v1/professional", "/api/professional"], professionalRoutes);
+app.use(["/api/v1/verification", "/api/verification"], verificationRoutes);
+app.use(["/api/v1/security", "/api/security"], securityRoutes);
+app.use(["/api/v1/reports", "/api/reports"], reportsRoutes);
+app.use(["/api/v1", "/api"], taggingRoutes);
 
 // Mount the root-scoped legacy routes last so they cannot shadow module APIs.
 // Admin routes (auth separate)

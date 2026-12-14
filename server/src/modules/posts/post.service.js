@@ -73,11 +73,19 @@ const createPost = async ({
   media = [],
   tags = [],
   taggedUsers = [],
+  mediaTags = [],
   location = "",
   visibility = "public",
   isDraft = false,
   commentsDisabled = false,
 }) => {
+  const taggingService = require("../tagging/tagging.service");
+  const antiSpamService = require("../security/anti-spam.service");
+  await antiSpamService.screenContent({
+    userId: authorId,
+    text: content,
+    actionType: "post",
+  });
   const { mergedTags, mentionIds, taggedIds } = await extractHashtagsAndMentions(
     content,
     tags,
@@ -90,7 +98,8 @@ const createPost = async ({
     content,
     media,
     tags: mergedTags,
-    taggedUsers: taggedIds,
+    hashtags: mergedTags.map((t) => t.replace(/^#/, "")),
+    taggedUsers: [],
     mentions: mentionIds,
     location,
     visibility: ["public", "followers", "private"].includes(visibility) ? visibility : "public",
@@ -98,7 +107,52 @@ const createPost = async ({
     commentsDisabled: Boolean(commentsDisabled),
   });
 
-  const populatedPost = await post.populate("authorId", "username fullName avatar");
+  const synced = await taggingService.syncContentEntities({
+    targetType: "Post",
+    targetId: post._id,
+    actorId: authorId,
+    text: content,
+    explicitTags: tags,
+    emitNotifications: !post.isDraft,
+  });
+
+  post.hashtags = synced.hashtags;
+  post.tags = synced.legacyTags;
+  post.mentions = synced.mentions;
+  post.mentionMetadata = synced.mentionMetadata;
+  await post.save();
+
+  // Create MediaTag records for explicit mediaTags and legacy taggedUsers
+  const tagPayloads = Array.isArray(mediaTags) ? [...mediaTags] : [];
+  for (const tid of taggedIds) {
+    if (!tagPayloads.some((p) => String(p.taggedUserId) === String(tid))) {
+      tagPayloads.push({
+        taggedUserId: tid.toString(),
+        mediaIndex: 0,
+        position: { x: 50, y: 50 },
+      });
+    }
+  }
+  for (const item of tagPayloads) {
+    if (!item?.taggedUserId) continue;
+    try {
+      await taggingService.addOrUpdateMediaTag({
+        targetType: "Post",
+        targetId: post._id,
+        taggedByUserId: authorId,
+        taggedUserId: item.taggedUserId,
+        mediaIndex: item.mediaIndex ?? 0,
+        position: item.position || { x: 50, y: 50 },
+      });
+    } catch {
+      // Ignore individual disallowed/blocked tags during batch post creation
+    }
+  }
+
+  const refreshed = await Post.findById(post._id).populate(
+    "authorId",
+    "username fullName avatar"
+  );
 
   if (!post.isDraft) {
     const followerIds = await followService.getFollowerIds(authorId);
@@ -109,10 +163,10 @@ const createPost = async ({
       authorId: authorId.toString(),
       followerIds: targets,
     });
-    await redis.set(`post:${post._id}`, JSON.stringify(populatedPost), "EX", 600);
+    await redis.set(`post:${post._id}`, JSON.stringify(refreshed), "EX", 600);
   }
 
-  return populatedPost;
+  return refreshed;
 };
 
 const getPostById = async (postId, viewerId = null) => {
@@ -159,6 +213,30 @@ const updatePost = async ({ postId, userId, content, media, tags, location, visi
   }
   if (commentsDisabled !== undefined) post.commentsDisabled = Boolean(commentsDisabled);
   if (hideLikesCount !== undefined) post.hideLikesCount = Boolean(hideLikesCount);
+
+  if (content !== undefined || tags !== undefined) {
+    const taggingService = require("../tagging/tagging.service");
+    const antiSpamService = require("../security/anti-spam.service");
+    await antiSpamService.screenContent({
+      userId,
+      text: post.content,
+      actionType: "post",
+      checkDuplicate: false,
+    });
+    const synced = await taggingService.syncContentEntities({
+      targetType: "Post",
+      targetId: post._id,
+      actorId: userId,
+      text: post.content,
+      explicitTags: tags !== undefined ? tags : [],
+      emitNotifications: !post.isDraft,
+    });
+    post.hashtags = synced.hashtags;
+    post.tags = synced.legacyTags;
+    post.mentions = synced.mentions;
+    post.mentionMetadata = synced.mentionMetadata;
+  }
+
   await post.save();
 
   await redis.del(`post:${postId}`);
@@ -206,9 +284,21 @@ const deletePost = async ({ postId, userId }) => {
     throw err;
   }
 
+  const taggingService = require("../tagging/tagging.service");
+  await taggingService.syncContentEntities({
+    targetType: "Post",
+    targetId: postId,
+    actorId: userId,
+    isDelete: true,
+  });
+
+  const Bookmark = require("../bookmarks/bookmark.model");
+  const Notification = require("../notifications/notification.model");
   await Promise.all([
     Post.deleteOne({ _id: postId }),
     Feed.deleteMany({ postId }),
+    Bookmark.deleteMany({ postId }),
+    Notification.deleteMany({ entityId: postId }),
     redis.del(`post:${postId}`),
     redis.del(`post:likes:${postId}`),
   ]);
